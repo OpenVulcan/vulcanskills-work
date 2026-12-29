@@ -16,19 +16,23 @@ assert.equal(manifest.runtimes.python.dependencies, 'host')
 const output = resolve('dist')
 const repository = pkg.repository.url.replace(/^git\+/, '').replace(/\.git$/, '')
 const raw = repository.replace('github.com', 'raw.githubusercontent.com')
-const readmes = globSync('README*.md')
+const translations = globSync('README.*.md')
 mkdirSync(output, { recursive: true })
 const stage = mkdtempSync(join(output, '.package-'))
 let archive
 try {
   for (const file of [...globSync(pkg.files.filter(pattern => !pattern.startsWith('!'))), 'LICENSE']) {
-    if (!readmes.includes(file)) cpSync(file, join(stage, file), { recursive: true })
+    cpSync(file, join(stage, file), { recursive: true })
   }
-  for (const file of readmes) {
+  // npm can select any root README.*.md as the package page.
+  // npm 可能选中根目录下任意语言的 README，译本统一放入归档的子目录。
+  mkdirSync(join(stage, 'docs/readme'), { recursive: true })
+  for (const file of ['README.md', ...translations]) {
     const text = readFileSync(file, 'utf8')
       .replace(/\]\((?![a-z]+:|#)([^)]+)\)/gi, '](' + repository + '/blob/main/$1)')
       .replaceAll('src="assets/', 'src="' + raw + '/main/assets/')
-    writeFileSync(join(stage, file), text)
+    const directory = file === 'README.md' ? stage : join(stage, 'docs/readme')
+    writeFileSync(join(directory, file), text)
   }
   const { scripts, ...metadata } = pkg
   writeFileSync(join(stage, 'package.json'), JSON.stringify(metadata, null, 2) + '\n')
@@ -41,11 +45,12 @@ try {
 assert.equal(archive.name, pkg.name)
 assert.equal(archive.version, pkg.version)
 const files = new Set(archive.files.map(file => file.path))
-for (const file of ['SKILL.md', 'vulcan-skill.json', ...readmes, 'docs/build.md', 'assets/vulcan-logo.png', 'python/defusedxml/__init__.py', 'python/work/ocr_windows.ps1',
+for (const file of ['SKILL.md', 'vulcan-skill.json', 'README.md', ...translations.map(file => 'docs/readme/' + file), 'docs/build.md', 'assets/vulcan-logo.png', 'python/defusedxml/__init__.py', 'python/work/ocr_windows.ps1',
   'licenses/defusedxml-LICENSE.txt', 'licenses/vulcan-work-LICENSE.txt',
   ...manifest.tools.flatMap(tool => [tool.entry, tool.inputSchema])]) {
   assert(files.has(file), 'Missing skill asset ' + file)
 }
+assert.deepEqual([...files].filter(file => /^readme(?:\.[^/]+)?$/i.test(file)), ['README.md'])
 for (const file of files) assert(!/(__pycache__|\.pyc$|^tests\/|^dist\/)/.test(file), 'Unexpected file ' + file)
 const integrity = 'sha512-' + createHash('sha512').update(readFileSync('dist/' + archive.filename)).digest('base64')
 assert.equal(integrity, archive.integrity)

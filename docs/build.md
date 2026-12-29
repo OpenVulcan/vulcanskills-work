@@ -12,7 +12,7 @@ npm test
 npm run build
 ```
 
-The English `README.md` mirrors `README.en.md`. Update the Simplified Chinese source and translations together. The build rewrites relative README links and the logo URL in a temporary staging directory for npm. Use the resulting archive for publication so GitHub keeps the original relative links.
+The English `README.md` mirrors `README.en.md`. Update the Simplified Chinese source and translations together. For npm the build stages only the English homepage at the package root, rewrites its links and logo URL, and places the translations in `docs/readme/`. Multiple root READMEs can cause npm to select a translation as the package page. Use the resulting archive for publication so GitHub keeps the original relative links.
 
 The build produces `dist/vulcanskills-work-<version>.tgz` and `dist/openvulcan.work.json`. Keep these files together for OpenVulcan's offline installation test. The pin binds the npm identity, version, host and SHA-512 digest to this archive. Changing any packaged file requires a rebuild. Never replace the contents of a published version.
 
