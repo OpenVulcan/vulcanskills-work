@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, globSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 
@@ -29,6 +29,25 @@ test('package, host declaration and action schemas agree', () => {
     for (const key of schema.required ?? []) assert(Object.hasOwn(schema.properties, key), tool.id + '/' + key)
   }
   assert(actions.size > 0)
+})
+
+test('localized READMEs share language navigation, local resources and the script protocol', () => {
+  const languages = globSync('README.*.md')
+  const homepage = readFileSync('README.md', 'utf8')
+  assert.equal(homepage, readFileSync('README.en.md', 'utf8'))
+  assert(languages.includes('README.zh-CN.md'))
+  for (const file of languages) {
+    const text = readFileSync(file, 'utf8')
+    const links = [...text.matchAll(/\]\(([^)]+)\)|src="([^"]+)"/g)].map(match => match[1] ?? match[2])
+    for (const link of links) {
+      if (!link.startsWith('https:') && !link.startsWith('#')) assert(existsSync(link), file + ' → ' + link)
+    }
+    for (const other of languages) {
+      if (other !== file) assert(links.includes(other), file + ' → ' + other)
+    }
+    assert(text.includes(manifest.protocol), file + ' script protocol')
+    assert(links.includes(manifest.guide), file + ' skill guide')
+  }
 })
 
 const guide = readFileSync(manifest.guide, 'utf8')
