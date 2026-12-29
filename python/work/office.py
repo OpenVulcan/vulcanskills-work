@@ -40,6 +40,12 @@ def open_pdf(path: str) -> PdfReader:
     return reader
 
 
+def pdf_fields(reader: PdfReader) -> dict:
+    # A form's namespace nodes have no field type and cannot be filled.
+    # 表单的分组节点没有字段类型，不能作为可填写字段返回。
+    return {name: field for name, field in (reader.get_fields() or {}).items() if "/FT" in field}
+
+
 def pdf_inspect(args: dict, _context: dict) -> dict:
     """Return the PDF page count and bounded AcroForm field names from args.path.
     返回 args.path 指定 PDF 的总页数和限定数量的 AcroForm 字段名。
@@ -47,7 +53,7 @@ def pdf_inspect(args: dict, _context: dict) -> dict:
     # Field enumeration uses the interactive form dictionary, independent of page text.
     # 字段枚举使用交互表单字典，与页面文本独立。
     reader = open_pdf(args["path"])
-    fields = reader.get_fields() or {}
+    fields = pdf_fields(reader)
     # Page the declared field names without exposing form values.
     # 分页返回已声明的字段名，避免带出表单值。
     names, next_field = select_items(

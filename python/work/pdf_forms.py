@@ -6,7 +6,7 @@ from contextlib import closing
 from io import BytesIO
 from pypdf import PdfReader, PdfWriter
 
-from work.office import open_pdf
+from work.office import open_pdf, pdf_fields
 from work.output_files import write_new_file
 
 # Cap the number of input fields and the length written into each field.
@@ -27,7 +27,7 @@ def pdf_fill_form(args: dict, _context: dict) -> dict:
         raise ValueError("Provide a PDF with a standard AcroForm and no XFA form.")
     # Only names declared by the document are accepted as targets.
     # 只接受文档声明的字段作为写入目标。
-    declared = reader.get_fields() or {}
+    declared = pdf_fields(reader)
     if any(field.get("/FT") == "/Sig" and field.get("/V") is not None for field in declared.values()):
         raise ValueError("Signed PDFs are unsupported for form rewriting.")
     inputs = args["fields"]
@@ -74,7 +74,7 @@ def pdf_fill_form(args: dict, _context: dict) -> dict:
             # Re-read the candidate so a missing widget or unsupported update cannot silently succeed.
             # 重读候选文件，避免缺少部件或不支持的更新静默成功。
             stream.seek(0)
-            updated = PdfReader(stream).get_fields() or {}
+            updated = pdf_fields(PdfReader(stream))
             if any(name not in updated or str(updated[name].get("/V")) != value for name, value in values.items()):
                 raise ValueError("PDF form values did not round-trip in the generated document.")
 

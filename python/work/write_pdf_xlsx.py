@@ -9,6 +9,7 @@ from re import fullmatch, search
 from openpyxl import Workbook
 from openpyxl.utils.cell import coordinate_to_tuple
 from pypdf import PdfWriter
+from pypdf.generic import NameObject, TextStringObject
 
 from work.office import open_pdf
 from work.output_files import write_new_file
@@ -20,6 +21,34 @@ MAX_PDF_SOURCES = 10
 MAX_COMPOSE_PAGES = 500
 MAX_CELL_UPDATES = 100
 
+
+def separate_pdf_forms(readers: list) -> None:
+    # pypdf matches both the qualified name and the short /T when filling a form.
+    # pypdf 填写表单时既匹配全名也匹配短名 /T，冲突双方都需要分组。
+    owners = {}
+    conflicts = set()
+    for index, reader in enumerate(readers, 1):
+        for name, field in (reader.get_fields() or {}).items():
+            for key in (name, field.get("/T")):
+                if key:
+                    owner = owners.setdefault(key, index)
+                    if owner != index:
+                        conflicts.update((owner, index))
+    roots = {key.split(".", 1)[0] for key in owners}
+    for index in sorted(conflicts):
+        reader = readers[index - 1]
+        prefix = f"source_{index}"
+        while prefix in roots:
+            prefix += "_"
+        # Mapping names override the parent hierarchy during lookup.
+        # 映射名优先于父级路径，因此也需要带上同一前缀。
+        for field in (reader.get_fields() or {}).values():
+            if "/TM" in field:
+                field.indirect_reference.get_object()[NameObject("/TM")] = TextStringObject(prefix + "." + field["/TM"])
+        if reader.add_form_topname(prefix) is None:
+            raise ValueError("Cannot separate conflicting PDF form fields.")
+
+
 def pdf_compose(args: dict, _context: dict) -> dict:
     """Write a new PDF from the ordered source files or inclusive page ranges.
     按输入文件或包含端点的页码范围生成新的 PDF。
@@ -29,21 +58,24 @@ def pdf_compose(args: dict, _context: dict) -> dict:
     sources = args["sources"]
     if not 1 <= len(sources) <= MAX_PDF_SOURCES:
         raise ValueError(f"Provide between 1 and {MAX_PDF_SOURCES} PDF sources.")
+    inputs = []
+    total = 0
+    for source in sources:
+        reader = open_pdf(source["path"])
+        page_count = len(reader.pages)
+        first = source.get("start_page", 1)
+        last = source.get("end_page", page_count)
+        if not 1 <= first <= last <= page_count:
+            raise ValueError(f"Select an ascending page range inside the PDF's {page_count} pages.")
+        total += last - first + 1
+        if total > MAX_COMPOSE_PAGES:
+            raise ValueError(f"Compose at most {MAX_COMPOSE_PAGES} pages per call.")
+        inputs.append((reader, (first - 1, last)))
+    if len(inputs) > 1:
+        separate_pdf_forms([reader for reader, _ in inputs])
     with closing(PdfWriter()) as writer:
-        for source in sources:
-            # First validate this range against the actual source page count.
-            # 先根据源 PDF 的实际总页数校验当前范围。
-            reader = open_pdf(source["path"])
-            page_count = len(reader.pages)
-            first = source.get("start_page", 1)
-            last = source.get("end_page", page_count)
-            if not 1 <= first <= last <= page_count:
-                raise ValueError(f"Select an ascending page range inside the PDF's {page_count} pages.")
-            if len(writer.pages) + last - first + 1 > MAX_COMPOSE_PAGES:
-                raise ValueError(f"Compose at most {MAX_COMPOSE_PAGES} pages per call.")
-            # pypdf expects a half-open zero-based tuple; the public range is one-based and inclusive.
-            # pypdf 接收零基半开元组，公开参数则是一基且包含端点。
-            writer.append(reader, pages=(first - 1, last))
+        for reader, pages in inputs:
+            writer.append(reader, pages=pages)
         return {**write_new_file(args["output_path"], ".pdf", writer.write), "page_count": len(writer.pages)}
 
 

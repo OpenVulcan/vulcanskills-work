@@ -33,20 +33,21 @@ def sheet_cells(sheet_data: Element, uri: str) -> Iterator[Element]:
         yield from nodes(row, uri, "c")
 
 
-def protect_ranges(sheet: Element, sheet_data: Element, uri: str, addresses: list[str]) -> None:
+def formula_regions(sheet_data: Element, uri: str) -> list:
+    return [(formula.getAttribute("t"), range_boundaries(formula.getAttribute("ref")))
+            for cell in sheet_cells(sheet_data, uri) for formula in nodes(cell, uri, "f")
+            if formula.getAttribute("t") in ("array", "dataTable", "shared") and formula.hasAttribute("ref")]
+
+
+def protect_ranges(sheet: Element, uri: str, addresses: list[str], formulas: list) -> None:
     """Reject changes in merged non-anchor cells or multi-cell formula regions.
     拒绝修改合并区域非锚点单元格以及跨单元格公式区域。
     """
     # Use ranges declared by worksheet metadata and formula anchors.
     # 使用工作表元数据和公式锚点声明的范围。
-    merged = [item.getAttribute("ref") for group in nodes(sheet, uri, "mergeCells")
-              for item in nodes(group, uri, "mergeCell")]
-    formula_ranges = [formula.getAttribute("ref") for cell in sheet_cells(sheet_data, uri)
-                      for formula in nodes(cell, uri, "f")
-                      if formula.getAttribute("t") in ("array", "dataTable", "shared")
-                      and formula.hasAttribute("ref")]
-    regions = [(kind, range_boundaries(ref)) for kind, ranges in (("merged", merged), ("formula", formula_ranges))
-               for ref in ranges]
+    regions = [("merged", range_boundaries(item.getAttribute("ref")))
+               for group in nodes(sheet, uri, "mergeCells") for item in nodes(group, uri, "mergeCell")]
+    regions.extend(("formula", bounds) for _, bounds in formulas)
     for address in addresses:
         # Explicit coordinates keep insertion and range checks consistent with the read tools.
         # 显式坐标使插入及范围校验与读取工具保持一致。
@@ -153,17 +154,42 @@ def expand_dimension(sheet: Element, uri: str, addresses: list[str]) -> None:
     dimensions[0].setAttribute("ref", first if first == last else f"{first}:{last}")
 
 
-def drop_formula_caches(sheet_data: Element, uri: str) -> bool:
+def drop_formula_caches(sheet_data: Element, uri: str, formulas: list) -> tuple[bool, bool]:
     """Clear stale cached formula results without changing the formulas.
     清除过期公式缓存并保留原公式。
     """
-    changed = False
-    for cell in sheet_cells(sheet_data, uri):
-        if nodes(cell, uri, "f"):
-            for cached in nodes(cell, uri, "v"):
+    # Only the anchor has <f> in an array or data table. Sweep stored rows without expanding sparse ranges.
+    # 数组公式和模拟运算表只有锚点带 <f>。按已有行扫描，避免展开稀疏区域。
+    pending = sorted((top, bottom, left, right) for kind, (left, top, right, bottom) in formulas
+                     if kind in ("array", "dataTable") and (left != right or top != bottom))
+    active = []
+    index = number = 0
+    changed = replaced_shared = False
+    for row in nodes(sheet_data, uri, "row"):
+        if pending:
+            number = int(row.getAttribute("r") or number + 1)
+            active = [span for span in active if span[1] >= number]
+            while index < len(pending) and pending[index][0] <= number:
+                if pending[index][1] >= number:
+                    active.append(pending[index])
+                index += 1
+        column = 0
+        for cell in nodes(row, uri, "c"):
+            if active:
+                address = cell.getAttribute("r")
+                column = coordinate_to_tuple(address)[1] if address else column + 1
+            if not nodes(cell, uri, "f") and not any(left <= column <= right for _, _, left, right in active):
+                continue
+            values = nodes(cell, uri, "v") + nodes(cell, uri, "is")
+            if not values:
+                continue
+            for cached in values:
                 cell.removeChild(cached)
-                changed = True
-    return changed
+            changed = True
+            if cell.hasAttribute("t"):
+                replaced_shared |= cell.getAttribute("t") == "s"
+                cell.removeAttribute("t")
+    return changed, replaced_shared
 
 
 def reset_calculation(package: ZipFile, source: str, workbook: Element, uri: str,
@@ -245,15 +271,17 @@ def write_workbook_copy(path: str, output_path: str, changes: dict[str, list[tup
             data = nodes(document.documentElement, uri, "sheetData")
             if len(data) != 1:
                 raise ValueError(f"Worksheet {name!r} must have one sheetData element.")
+            formulas = formula_regions(data[0], uri)
             if name in changes:
                 updates = changes[name]
                 addresses = [address for address, _, _ in updates]
-                protect_ranges(document.documentElement, data[0], uri, addresses)
+                protect_ranges(document.documentElement, uri, addresses, formulas)
                 for address, value, is_formula in updates:
                     cell = ordered_cell(data[0], uri, address)
                     replaced_shared |= write_cell(cell, uri, value, is_formula)
                 expand_dimension(document.documentElement, uri, addresses)
-            changed = drop_formula_caches(data[0], uri)
+            changed, removed_shared = drop_formula_caches(data[0], uri, formulas)
+            replaced_shared |= removed_shared
             if changed or name in changes:
                 replacements[part] = document.toxml(encoding="UTF-8")
         if replaced_shared:

@@ -343,6 +343,58 @@ class OfficeEntryTests(unittest.TestCase):
             self.assertEqual([page["text"] for page in pages], ["Second page", "First page"])
             self.assertEqual((first.read_bytes(), second.read_bytes()), before)
 
+    def test_pdf_compose_keeps_repeated_forms_independently_fillable(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            sources = []
+            for value in ("Finance", "Engineering"):
+                source = folder / (value + ".pdf")
+                self.result("pdf-fill-form", "office.pdf", output_path=str(source),
+                            fields=[dict(name="Department", value=value)])
+                sources.append(dict(path=str(source), start_page=1, end_page=1))
+            merged, edited = folder / "merged.pdf", folder / "edited.pdf"
+            self.invoke("pdf-compose", sources=sources, output_path=str(merged))
+            fields = self.result("pdf-inspect", merged, include_values=True)["fields"]
+            self.assertEqual(self.result("document-inspect", merged)["field_count"], 2)
+            self.assertEqual(len(fields), 2)
+            names = {field["value"]: field["name"] for field in fields}
+            self.assertEqual(set(names), {"Finance", "Engineering"})
+            self.assertNotEqual(names["Finance"], names["Engineering"])
+            self.result("pdf-fill-form", merged, output_path=str(edited),
+                        fields=[dict(name=names["Finance"], value="HR")])
+            updated = self.result("pdf-inspect", edited, include_values=True)["fields"]
+            self.assertEqual({field["name"]: field["value"] for field in updated},
+                             {names["Finance"]: "HR", names["Engineering"]: "Engineering"})
+            for source in sources:
+                self.assertEqual(self.result("pdf-inspect", source["path"])["field_names"], ["Department"])
+
+    def test_pdf_compose_separates_mapping_names_that_override_parent_paths(self):
+        from pypdf import PdfWriter
+        from pypdf.generic import NameObject, TextStringObject
+
+        with TemporaryDirectory() as directory:
+            source, merged, updated = (Path(directory) / name for name in ("source.pdf", "merged.pdf", "updated.pdf"))
+            writer = PdfWriter(clone_from=str(FIXTURES / "office.pdf"))
+            field = writer.get_fields()["Department"].indirect_reference.get_object()
+            field[NameObject("/TM")] = TextStringObject("dept_id")
+            writer.write(str(source))
+            writer.close()
+            self.invoke("pdf-compose", sources=[dict(path=str(source))] * 2, output_path=str(merged))
+            names = self.result("pdf-inspect", merged)["field_names"]
+            self.assertEqual(len(set(names)), 2)
+            self.result("pdf-fill-form", merged, output_path=str(updated),
+                        fields=[dict(name=name, value=name) for name in names])
+            fields = self.result("pdf-inspect", updated, include_values=True)["fields"]
+            self.assertEqual({field["name"]: field["value"] for field in fields}, {name: name for name in names})
+
+    def test_pdf_compose_preserves_uncontested_form_names(self):
+        with TemporaryDirectory() as directory:
+            plain, merged = Path(directory) / "plain.pdf", Path(directory) / "merged.pdf"
+            write_pdf_fixture(plain, "Plain")
+            self.invoke("pdf-compose", sources=[dict(path=str(plain)), dict(path=str(FIXTURES / "office.pdf"))],
+                        output_path=str(merged))
+            self.assertEqual(self.result("pdf-inspect", merged)["field_names"], ["Department"])
+
     def test_office_writers_never_replace_an_existing_output(self) -> None:
         """Verify that an existing output remains byte-for-byte unchanged.
         验证已有输出文件的字节完全不变。
@@ -637,6 +689,44 @@ class OfficeEntryTests(unittest.TestCase):
             self.assertTrue(any(sheet["visibility"] == "hidden" for sheet in book["sheets"]))
             cell = self.result("xlsx-read-range", target, sheet="Hidden", range="C5")["cells"][0]
             self.assertEqual(cell["formula"], "=Data!A1+1")
+
+    def test_workbook_edit_clears_grouped_results_without_removing_formulas_or_inputs(self):
+        from openpyxl import Workbook, load_workbook
+        from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
+
+        with TemporaryDirectory() as directory:
+            source, target = Path(directory) / "input.xlsx", Path(directory) / "copy.xlsx"
+            book = Workbook()
+            inputs = book.active
+            inputs.title = "Inputs"
+            inputs["A1"], inputs["A2"] = 1, 2
+            sheet = book.create_sheet("Results")
+            sheet["B1"] = ArrayFormula(ref="B1:C2", text="=Inputs!A1:B2*10")
+            sheet["B2"], sheet["C1"], sheet["C2"] = 20, 0, 0
+            sheet["B2"].number_format = "0.00"
+            sheet["D2"] = "keep"
+            sheet["F2"] = DataTableFormula(ref="F2:F3", r1="D1")
+            sheet["E3"], sheet["F3"] = 5, 100
+            book.save(source)
+            book.close()
+            with self.assertRaises(ValueError):
+                self.result("xlsx-edit", source, output_path=str(target),
+                            sheets=[dict(sheet="Results", cells=[dict(address="B2", value=7)])])
+            self.assertFalse(target.exists())
+            self.result("xlsx-edit", source, output_path=str(target),
+                        sheets=[dict(sheet="Inputs", cells=[dict(address="A2", value=4)])])
+            cells = {cell["address"]: cell for cell in
+                     self.result("xlsx-read-range", target, sheet="Results", range="B1:F3")["cells"]}
+            self.assertEqual(cells["B1"]["formula"], "=Inputs!A1:B2*10")
+            self.assertEqual(cells["F2"]["formula_kind"], "data_table")
+            for address in ("B2", "C1", "C2", "F3"):
+                self.assertIsNone(cells[address]["value"], address)
+            self.assertEqual(cells["D2"]["value"], "keep")
+            self.assertEqual(cells["E3"]["value"], 5)
+            saved = load_workbook(target)
+            self.assertEqual(saved["Results"]["B2"].number_format, "0.00")
+            self.assertEqual(saved["Results"]["B1"].value.ref, "B1:C2")
+            saved.close()
 
     def test_styled_outputs_remain_editable(self):
         from openpyxl import load_workbook

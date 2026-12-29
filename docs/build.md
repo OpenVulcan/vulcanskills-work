@@ -29,7 +29,8 @@ Use `describe` with an `actions` array for the few unknown schemas, or a group s
 | Action | Behavior |
 | --- | --- |
 | `docx_edit` | Apply exact replacements in order using original block numbers, then append paragraphs. Each replacement requires an expected count. |
-| `xlsx_edit` | Group cells by sheet. Supply a source to edit existing sheets, or omit it to create a workbook. Editing clears obsolete formula caches. |
+| `xlsx_edit` | Group cells by sheet. Supply a source to edit existing sheets, or omit it to create a workbook. Editing clears cached results across sheets, including array and data table ranges. Recalculate before using the results. |
+| `pdf_compose` | Forms with conflicting field names are grouped by source. Use `pdf_inspect` on the merged copy and pass its exact field names to `pdf_fill_form`. |
 | `pptx_edit` | Use original slide positions, including hidden slides. Apply replacements before removals and additions. Keep at least one original slide. |
 | `document_convert`, `document_recalculate` | Supply an absolute source `path`, an allowed `format` and a fresh `output_path` with the matching suffix. DSH owns supported conversions. |
 | `document_render` | Return images in the session. Optionally provide one PNG `output_path` or an existing `output_dir` for numbered PNGs. Page numbers, worksheet selections and missing fonts are returned when available. |
