@@ -11,6 +11,9 @@ test('package, host declaration and action schemas agree', () => {
   const pkg = read('package.json')
   assert.equal(manifest.version, pkg.version)
   assert.equal(manifest.id, pkg.vulcanSkills.id)
+  assert.equal(manifest.description, pkg.description)
+  const header = readFileSync(manifest.guide, 'utf8').split(/^---\s*$/m)[1]
+  assert.equal(JSON.parse(header.match(/^description: (.+)$/m)[1]), manifest.description)
   assert.equal(manifest.protocol, pkg.vulcanSkills.protocol)
   assert.equal(pkg.vulcanSkills.host, 'dsh')
   const actions = new Set()
@@ -26,6 +29,17 @@ test('package, host declaration and action schemas agree', () => {
     for (const key of schema.required ?? []) assert(Object.hasOwn(schema.properties, key), tool.id + '/' + key)
   }
   assert(actions.size > 0)
+})
+
+test('the Work conversion example supplies the declared arguments instead of native Office parameters', () => {
+  const guide = readFileSync(manifest.guide, 'utf8')
+  const { skill, action, arguments: example } = JSON.parse(guide.split('```json')[1].split('```')[0])
+  assert.equal(skill, 'vulcan-work')
+  const convert = manifest.tools.find(tool => tool.id === action)
+  const schema = read(convert.inputSchema)
+  for (const key of schema.required) assert(Object.hasOwn(example, key), key)
+  for (const key of Object.keys(example)) assert(Object.hasOwn(schema.properties, key), key)
+  assert(schema.properties.format.enum.includes(example.format))
 })
 
 test('document handlers use DSH desktop Python', () => {

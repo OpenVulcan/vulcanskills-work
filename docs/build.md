@@ -28,14 +28,19 @@ Use `describe` with an `actions` array for the few unknown schemas, or a group s
 
 | Action | Behavior |
 | --- | --- |
-| `docx_edit` | Apply exact replacements in order using original block numbers, then append paragraphs. Each replacement requires an expected count. |
+| `docx_edit`, `docx_append_paragraphs` | Edit original blocks by exact text and count or create a document with the append action. Supply `tables` with rectangular text `rows`, optional `header_row` and `after_paragraph` (number of new paragraphs preceding the table). |
 | `xlsx_edit` | Group cells by sheet. Supply a source to edit existing sheets, or omit it to create a workbook. Editing clears cached results across sheets, including array and data table ranges. Recalculate before using the results. |
-| `pdf_compose` | Forms with conflicting field names are grouped by source. Use `pdf_inspect` on the merged copy and pass its exact field names to `pdf_fill_form`. |
+| `xlsx_read_ranges` | Pass one workbook path and an ordered array of up to 10 `{sheet, range}` selections. The shared limit is 100 cells. Use `xlsx_read_range` for a single selection or a text continuation. |
+| `pdf_compose` | Pass `include_values: true` only when matching form values. Use `field_map` entries (`source` starts at 1, `from` and `to` are exact names) to address merged fields. If truncated, page through `pdf_inspect`. |
 | `pptx_edit` | Use original slide positions, including hidden slides. Apply replacements before removals and additions. Keep at least one original slide. |
 | `document_convert`, `document_recalculate` | Supply an absolute source `path`, an allowed `format` and a fresh `output_path` with the matching suffix. DSH owns supported conversions. |
 | `document_render` | Return images in the session. Optionally provide one PNG `output_path` or an existing `output_dir` for numbered PNGs. Page numbers, worksheet selections and missing fonts are returned when available. |
 
 Each edit batch writes one new file after validation. A multi-image export stages all pages before publishing each PNG exclusively. Native PNGs retain their bytes, while normalized JPEG or WebP attachments are transcoded to PNG. No diagram or screenshot needs to be copied out of the attachment store by shell.
+
+Use `editable` from `xlsx_read_range`. Grouped formula cells include `anchor` and `ref`, even if the anchor is outside the query. A blank cell may contain only its address, null value and editability. Native XLSX recalculation compares grouped ranges and input references. Work restores a split one-input data table only when every cached cell and TABLE reference matches. Check `formula_changes` and `warnings` before reusing a recalculated workbook. Standalone TABLE formulas are protected even without their original range.
+
+For Office's horizontal Chinese headings split across fallback fonts, Work can reorder interleaved glyphs with unambiguous widths, positions and Unicode mappings in Word PDF exports and PDF reads. A read-time repair sets `text_order_normalized_pages` with a warning and leaves the file unchanged. For a corrected Word export, use Work `document_convert` on the source and check for `text_order_corrected_pages` on conversion. Ambiguous candidates set `text_order_uncertain_pages` on read. Unsupported layouts retain their native order. Review missing fonts and any page warnings. Numbered render files use the native page number when supplied.
 
 Use `style: "report"` on new DOCX, PPTX or XLSX files and on appended slides. On new report worksheets, set `header_row`, `total_row` and optional `column_formats` such as `{"B":"integer","C":"decimal","D":"percent"}`. Treat visual review, recalculation and structural inspection as separate checks.
 

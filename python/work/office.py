@@ -11,7 +11,10 @@ from openpyxl.utils.cell import get_column_letter, range_boundaries
 from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 from pypdf import PdfReader
 
+from work.batch import operation
 from work.local_files import read_local_file, read_office_zip
+from work.xlsx_regions import annotate_cells
+from work.pdf_order import pdf_page_text
 from work.text_pages import document_text, select_items, single_item_offset, slice_text
 
 # Limit structural results without concealing that additional items exist.
@@ -23,6 +26,7 @@ MAX_PDF_PAGES = 10
 # Limit both cell count and retained text per cell.
 # 同时限制单元格数量和每个单元格保留的文本量。
 MAX_XLSX_CELLS = 100
+MAX_XLSX_RANGES = 10
 # Limit the text retained for an individual cell value or formula.
 # 限制单个单元格值或公式保留的文本量。
 MAX_XLSX_CELL_CHARS = 160
@@ -44,6 +48,12 @@ def pdf_fields(reader: PdfReader) -> dict:
     # A form's namespace nodes have no field type and cannot be filled.
     # 表单的分组节点没有字段类型，不能作为可填写字段返回。
     return {name: field for name, field in (reader.get_fields() or {}).items() if "/FT" in field}
+
+
+def form_value(field):
+    value = field.get("/V")
+    return ([str(part) for part in value] if isinstance(value, list)
+            else str(value) if isinstance(value, str) else None)
 
 
 def pdf_inspect(args: dict, _context: dict) -> dict:
@@ -69,9 +79,7 @@ def pdf_inspect(args: dict, _context: dict) -> dict:
         if "/_States_" in field:
             item["states"] = [str(value) for value in field["/_States_"]]
         if include_values:
-            value = field.get("/V")
-            item["value"] = ([str(part) for part in value] if isinstance(value, list)
-                             else str(value) if isinstance(value, str) else None)
+            item["value"] = form_value(field)
         details.append(item)
     return {
         "page_count": len(reader.pages),
@@ -105,15 +113,16 @@ def pdf_extract_text(args: dict, _context: dict) -> dict:
     # Retain the original numbering and report truncation per returned page.
     # 保留原始页码，并逐页报告是否截断。
     pages = []
+    notices = {}
     for page_number in range(start_page, end_page + 1):
         # Convert one-based user page numbers to zero-based parser indices.
         # 将用户的一基页码转换为解析器的零基索引。
-        page_text = reader.pages[page_number - 1].extract_text()
+        page_text = pdf_page_text(reader.pages[page_number - 1], page_number, notices)
         pages.append({
             "page": page_number,
             **document_text(page_text, offset),
         })
-    return {"page_count": page_count, "pages": pages}
+    return {"page_count": page_count, **notices, "pages": pages}
 
 
 def xlsx_list_sheets(args: dict, _context: dict) -> dict:
@@ -156,6 +165,8 @@ def serialize_cell(cell: object, cached_cell: object, address: str, offset: int)
         # Missing worksheet rows are represented as blank cells with their original addresses.
         # 缺失的工作表行表示为保留原地址的空白单元格。
         value, next_value_offset = cell_value(cell.value if cell is not None else None, offset)
+        if value is None:
+            return {"address": address, "value": None}
         return {
             "address": address,
             "kind": "value",
@@ -193,48 +204,78 @@ def serialize_cell(cell: object, cached_cell: object, address: str, offset: int)
     }
 
 
-def xlsx_read_range(args: dict, _context: dict) -> dict:
-    """Read the exact worksheet and rectangular A1 range from args in row order.
-    按行读取 args 中指定的工作表与矩形 A1 区域。
-    """
-    # Enforce Excel's grid dimensions as well as this tool's bounded result size.
-    # 同时校验 Excel 网格的维度和工具自身的返回数量上限。
-    first_col, first_row, last_col, last_row = range_boundaries(args["range"].upper())
-    if not (1 <= first_col <= last_col <= 16384 and 1 <= first_row <= last_row <= 1048576):
-        raise ValueError("Cell range must be ascending and inside the Excel grid.")
-    # Text continuation identifies one cell while ordinary reads can span a rectangle.
-    # 文本续读定位一个单元格，普通读取可跨矩形区域。
-    cell_count = (last_col - first_col + 1) * (last_row - first_row + 1)
-    offset = single_item_offset(args.get("text_offset", 0), cell_count)
-    if cell_count > MAX_XLSX_CELLS:
-        raise ValueError("Select at most 100 XLSX cells per call.")
+def read_cells(formulas, cached, sheet_name, bounds, offset):
+    first_col, first_row, last_col, last_row = bounds
+    # Do not trust stale worksheet dimensions when the caller provides exact bounds.
+    # 调用方提供了精确范围，此时无需依赖可能过时的工作表维度。
+    bounds = {"min_row": first_row, "max_row": last_row, "min_col": first_col, "max_col": last_col}
+    formula_rows = formulas[sheet_name].iter_rows(**bounds)
+    cache_rows = cached[sheet_name].iter_rows(**bounds)
+    # openpyxl may stop at the last stored row even when max_row is supplied.
+    # 即使传入 max_row，openpyxl 也可能在最后一条已存储行停止迭代。
+    row_pairs = zip(formula_rows, cache_rows, strict=True)
+    empty_row = (None,) * (last_col - first_col + 1)
+    # Pad to the requested rectangle so an empty selection has the same shape as a populated one.
+    # 补全到请求的矩形范围，使空范围和有数据的范围具有相同形状。
+    cells = []
+    for row in range(first_row, last_row + 1):
+        # Both readers share the same snapshot and use the same row and column limits.
+        # 两个读取器共用同一快照，且使用相同的行列边界。
+        formula_row, cache_row = next(row_pairs, (empty_row, empty_row))
+        for column, (cell, cached_cell) in enumerate(zip(formula_row, cache_row, strict=True), first_col):
+            cells.append(serialize_cell(cell, cached_cell, f"{get_column_letter(column)}{row}", offset))
+    return cells
 
-    # A single snapshot prevents inconsistent formula and cache reads if a file is replaced.
-    # 使用同一份快照，避免文件被替换时两种视图不一致。
-    content = read_office_zip(args["path"], ".xlsx")
-    sheet_name = args["sheet"]
+
+def read_ranges(path, ranges):
+    if not 1 <= len(ranges) <= MAX_XLSX_RANGES:
+        raise ValueError(f"Provide one to {MAX_XLSX_RANGES} ranges.")
+    plan = []
+    total = 0
+    for index, item in enumerate(ranges, 1):
+        with operation(f"Range {index}"):
+            ref = item["range"].upper()
+            bounds = range_boundaries(ref)
+            left, top, right, bottom = bounds
+            if None in bounds or not (1 <= left <= right <= 16384 and 1 <= top <= bottom <= 1048576):
+                raise ValueError("Cell range must be ascending and inside the Excel grid.")
+            count = (right - left + 1) * (bottom - top + 1)
+            total += count
+            if total > MAX_XLSX_CELLS:
+                raise ValueError(
+                    f"Selections through this range cover {total} cells (limit {MAX_XLSX_CELLS} total). "
+                    "Use smaller, non-overlapping ranges without blank padding.")
+            plan.append((item["sheet"], ref, bounds, single_item_offset(item.get("text_offset", 0), count)))
+
+    # Share one file snapshot and both workbook views. Scan formula anchors once per sheet.
+    # 同一批次共用原文件快照及公式、缓存视图，每个表只扫描一次公式锚点。
+    content = read_office_zip(path, ".xlsx")
+    results = []
+    by_sheet = {}
     with (
         closing(load_workbook(BytesIO(content), read_only=True, keep_links=False)) as formulas,
         closing(load_workbook(BytesIO(content), read_only=True, keep_links=False, data_only=True)) as cached,
     ):
-        if sheet_name not in (sheet.title for sheet in formulas.worksheets):
-            raise ValueError(f"Unknown worksheet: {sheet_name!r}.")
-        # Do not trust stale worksheet dimensions when the caller provides exact bounds.
-        # 调用方提供了精确范围，此时无需依赖可能过时的工作表维度。
-        bounds = {"min_row": first_row, "max_row": last_row, "min_col": first_col, "max_col": last_col}
-        formula_rows = formulas[sheet_name].iter_rows(**bounds)
-        cache_rows = cached[sheet_name].iter_rows(**bounds)
-        # openpyxl may stop at the last stored row even when max_row is supplied.
-        # 即使传入 max_row，openpyxl 也可能在最后一条已存储行停止迭代。
-        row_pairs = zip(formula_rows, cache_rows, strict=True)
-        empty_row = (None,) * (last_col - first_col + 1)
-        # Pad to the requested rectangle so an empty selection has the same shape as a populated one.
-        # 补全到请求的矩形范围，使空范围和有数据的范围具有相同形状。
-        cells = []
-        for row in range(first_row, last_row + 1):
-            # Both readers share the same snapshot and use the same row and column limits.
-            # 两个读取器共用同一快照，且使用相同的行列边界。
-            formula_row, cache_row = next(row_pairs, (empty_row, empty_row))
-            for column, (cell, cached_cell) in enumerate(zip(formula_row, cache_row, strict=True), first_col):
-                cells.append(serialize_cell(cell, cached_cell, f"{get_column_letter(column)}{row}", offset))
-    return {"sheet": sheet_name, "range": args["range"].upper(), "cells": cells}
+        sheets = [sheet.title for sheet in formulas.worksheets]
+        for index, (sheet, _, _, _) in enumerate(plan, 1):
+            if sheet not in sheets:
+                available = ", ".join(repr(name) for name in sheets[:MAX_XLSX_RANGES])
+                more = " For the remaining sheets use xlsx_list_sheets." if len(sheets) > MAX_XLSX_RANGES else ""
+                raise ValueError(f"Range {index}: Unknown worksheet: {sheet!r}. "
+                                 f"Sheets in this workbook: {available}.{more}")
+        for index, (sheet, ref, bounds, offset) in enumerate(plan, 1):
+            with operation(f"Range {index}"):
+                cells = read_cells(formulas, cached, sheet, bounds, offset)
+                results.append({"sheet": sheet, "range": ref, "cells": cells})
+                by_sheet.setdefault(sheet, []).extend(cells)
+    for sheet, cells in by_sheet.items():
+        annotate_cells(content, sheet, cells)
+    return results
+
+
+def xlsx_read_range(args: dict, _context: dict) -> dict:
+    return read_ranges(args["path"], [args])[0]
+
+
+def xlsx_read_ranges(args: dict, _context: dict) -> dict:
+    return {"ranges": read_ranges(args["path"], args["ranges"])}

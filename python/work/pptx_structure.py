@@ -8,6 +8,7 @@ from zipfile import ZipFile
 
 from defusedxml.minidom import parseString
 
+from work.batch import operation
 from work.local_files import read_office_zip
 from work.office_documents import main_part, namespace, relationship_base, relationship_target, relationships, root_variant, xml_part
 from work.output_files import write_new_file
@@ -29,12 +30,13 @@ def slide_content(items: list) -> list[tuple[str, list[str]]]:
     # Validate XML characters once for both creation and append paths.
     # 为新建和追加路径统一校验 XML 字符。
     result = []
-    for item in items:
-        title = checked_text(item["title"])
-        paragraphs = [checked_text(text) for text in item.get("body", [])]
-        if len(paragraphs) > 12:
-            raise ValueError("Each new slide accepts up to 12 body paragraphs.")
-        result.append((title, paragraphs))
+    for index, item in enumerate(items, 1):
+        with operation(f"New slide {index}"):
+            title = checked_text(item["title"])
+            paragraphs = [checked_text(text) for text in item.get("body", [])]
+            if len(paragraphs) > 12:
+                raise ValueError("Each new slide accepts up to 12 body paragraphs.")
+            result.append((title, paragraphs))
     return result
 
 
@@ -263,8 +265,9 @@ def reachable_parts(package: ZipFile, source: str, excluded_ids: set[str]) -> se
 def remove_parts(package, parts, positions, lists, slides):
     source, variant, presentation, document, relation_doc, types = parts
     relation = relationship_base(variant)
-    if any(not 1 <= position <= len(slides) for position in positions):
-        raise ValueError("At least one selected slide position is outside the presentation.")
+    for index, position in enumerate(positions, 1):
+        if not 1 <= position <= len(slides):
+            raise ValueError(f"Removal {index}: slide {position} is outside the presentation.")
     # Keep the copy usable as a presentation, before rewriting any package parts.
     # 在改写任何包部件前，确保副本至少有一张幻灯片可展示。
     if len(positions) == len(slides):
@@ -311,7 +314,10 @@ def pptx_edit(args: dict, _context: dict) -> dict:
         raise ValueError("Slide style only applies to appended slides.")
     if not (positions or changes or additions) or len(changes) > MAX_SLIDE_EDITS:
         raise ValueError("Provide a bounded, nonempty presentation edit batch.")
-    if len(positions) > MAX_SLIDE_EDITS or len(set(positions)) != len(positions):
+    for index, position in enumerate(positions, 1):
+        if position in positions[:index-1]:
+            raise ValueError(f"Removal {index}: duplicate slide {position}.")
+    if len(positions) > MAX_SLIDE_EDITS:
         raise ValueError(f"Provide at most {MAX_SLIDE_EDITS} distinct slide positions.")
     with checked_package(read_office_zip(args["path"], ".pptx")) as package:
         parts = presentation_nodes(package)
@@ -325,15 +331,16 @@ def pptx_edit(args: dict, _context: dict) -> dict:
         # 所有定位基于原始顺序，先替换，再删除并追加，最后仅发布一次。
         drawings = {}
         count = 0
-        for edit in changes:
-            number = edit["slide"]
-            if not 1 <= number <= len(slides) or number in positions:
-                raise ValueError(f"Slide {number} is missing or scheduled for removal.")
-            identity = slides[number - 1].getAttributeNS(relation, "id")
-            part = target_for_id(package, source, identity, "slide")
-            if part not in drawings:
-                drawings[part] = parseString(package.read(part), forbid_dtd=True)
-            count += replace_on_slide(drawings[part], variant, edit)
+        for index, edit in enumerate(changes, 1):
+            with operation(f"Replacement {index} (slide {edit['slide']})"):
+                number = edit["slide"]
+                if not 1 <= number <= len(slides) or number in positions:
+                    raise ValueError(f"Slide {number} is missing or scheduled for removal.")
+                identity = slides[number - 1].getAttributeNS(relation, "id")
+                part = target_for_id(package, source, identity, "slide")
+                if part not in drawings:
+                    drawings[part] = parseString(package.read(part), forbid_dtd=True)
+                count += replace_on_slide(drawings[part], variant, edit)
         replacements = {part: slide.toxml(encoding="UTF-8") for part, slide in drawings.items()}
         omitted = remove_parts(package, parts, positions, lists, slides) if positions else set()
         if additions:

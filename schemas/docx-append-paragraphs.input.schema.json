@@ -9,7 +9,7 @@
     "output_path": {
       "type": "string",
       "minLength": 1,
-      "description": "Absolute path for the new output file in an existing directory. The path must be unused."
+      "description": "Unused absolute path in an existing folder."
     },
     "paragraphs": {
       "type": "array",
@@ -40,12 +40,63 @@
         "plain",
         "report"
       ],
-      "description": "New files only. Use report for styled headings or slides, or fitted columns and a banded table. Default plain."
+      "description": "New files only. Default plain."
+    },
+    "tables": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "description": "Up to 1000 cells total.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "Rectangular rows of text.",
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "maxLength": 10000
+              }
+            }
+          },
+          "header_row": {
+            "type": "boolean",
+            "description": "First row is a header by default."
+          },
+          "after_paragraph": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Number of new paragraphs before this table. Default: all."
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [
-    "paragraphs",
     "output_path"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "paragraphs"
+      ]
+    },
+    {
+      "required": [
+        "tables"
+      ]
+    }
+  ]
 }

@@ -4,7 +4,7 @@
     "path": {
       "type": "string",
       "minLength": 1,
-      "description": "Absolute path to the original file."
+      "description": "Absolute input path."
     },
     "output_path": {
       "type": "string",

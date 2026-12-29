@@ -118,6 +118,48 @@ class OfficeEntryTests(unittest.TestCase):
         self.assertIn({"name": "Hidden", "visibility": "hidden"}, result["sheets"])
         self.assertEqual(result["sheet_count"], 2)
 
+    def test_batch_ranges_share_a_snapshot_and_preserve_single_range_results(self):
+        from unittest.mock import patch
+        from work import office
+
+        requested = [dict(sheet="Data", range="a1:C1"), dict(sheet="Hidden", range="A1"),
+                     dict(sheet="Data", range="C1:D2")]
+        expected = [self.result("xlsx-read-range", "office.xlsx", **selection) for selection in requested]
+        with patch.object(office, "read_office_zip", wraps=office.read_office_zip) as read, \
+                patch.object(office, "annotate_cells", wraps=office.annotate_cells) as annotate:
+            batch = self.result("xlsx-read-ranges", "office.xlsx", ranges=requested)
+            self.assertEqual(batch["ranges"], expected)
+            read.assert_called_once()
+            self.assertEqual(annotate.call_count, 2)
+
+    def test_batch_ranges_enforce_a_shared_budget_and_identify_invalid_sheet(self):
+        first = dict(sheet="Data", range="A1:J10")
+        extra = dict(sheet="Hidden", range="A1")
+        for selections in [[], [extra] * 11, [first, extra]]:
+            with self.assertRaises(ValueError):
+                self.result("xlsx-read-ranges", "office.xlsx", ranges=selections)
+        with self.assertRaisesRegex(ValueError, "2.*Missing"):
+            self.result("xlsx-read-ranges", "office.xlsx", ranges=[extra, dict(sheet="Missing", range="A1")])
+        batch = self.result("xlsx-read-ranges", "office.xlsx", ranges=[first])
+        self.assertEqual(len(batch["ranges"][0]["cells"]), 100)
+
+    def test_range_errors_report_workbook_scope_and_running_area_before_reading(self):
+        from unittest.mock import patch
+        from work import office
+
+        with patch.object(office, "read_cells") as read:
+            with self.assertRaises(ValueError) as missing:
+                self.result("xlsx-read-ranges", "office.xlsx",
+                            ranges=[dict(sheet="Data", range="B2"), dict(sheet="Other", range="A1")])
+            for name in ["Data", "Hidden", "Other"]:
+                self.assertIn(repr(name), str(missing.exception))
+            with self.assertRaises(ValueError) as large:
+                self.result("xlsx-read-ranges", "office.xlsx",
+                            ranges=[dict(sheet="Data", range=ref) for ref in ["A1:F8", "A9:F16", "A17:F24"]])
+            self.assertIn("144", str(large.exception))
+            self.assertIn(str(office.MAX_XLSX_CELLS), str(large.exception))
+            read.assert_not_called()
+
     def test_xlsx_range_contains_values_formulas_and_caches(self) -> None:
         """Confirm cached and uncached formulas, values, and blanks are distinguishable.
         确认可区分有缓存和无缓存的公式、普通值以及空白单元格。
@@ -342,6 +384,26 @@ class OfficeEntryTests(unittest.TestCase):
             pages = self.result("pdf-extract-text", output, start_page=1, end_page=2)["pages"]
             self.assertEqual([page["text"] for page in pages], ["Second page", "First page"])
             self.assertEqual((first.read_bytes(), second.read_bytes()), before)
+
+    def test_merge_reports_only_selected_form_values_and_only_when_requested(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            sources = []
+            for name in ["Red", "Blue"]:
+                source = folder / (name + ".pdf")
+                self.result("pdf-fill-form", "office.pdf", output_path=str(source),
+                            fields=[dict(name="Department", value=name)])
+                sources.append(dict(path=str(source)))
+            first = self.invoke("pdf-compose", sources=sources, output_path=str(folder / "first.pdf"))
+            self.assertTrue(all("value" not in item for item in first["field_map"]))
+            self.assertNotIn("Blue", json.dumps(first))
+            path = folder / "selected.pdf"
+            selected = self.invoke("pdf-compose", sources=[dict(path=first["output_path"], start_page=2),
+                                                           sources[0]], include_values=True, output_path=str(path))
+            mapping = selected["field_map"]
+            self.assertEqual([(item["source"], item["value"]) for item in mapping], [(1, "Blue"), (2, "Red")])
+            actual = self.result("pdf-inspect", path, include_values=True)["fields"]
+            self.assertEqual({m["to"]: m["value"] for m in mapping}, {f["name"]: f["value"] for f in actual})
 
     def test_pdf_compose_keeps_repeated_forms_independently_fillable(self):
         with TemporaryDirectory() as directory:
@@ -642,7 +704,7 @@ class OfficeEntryTests(unittest.TestCase):
             def batch():
                 return self.result("docx-edit", "office.docx", output_path=str(target), replacements=changes,
                                    paragraphs=[{"text": "Decision", "heading_level": 2}])
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, r"Replacement 2 .*block 3, row 1, column 2.*2 .*1"):
                 batch()
             self.assertFalse(target.exists())
             changes[-1]["expected_matches"] = 1
@@ -784,6 +846,205 @@ class OfficeEntryTests(unittest.TestCase):
             host["images"].pop()
             document_render(args, {"host": host})
             self.assertEqual((folder / "broken-001.png").read_bytes(), (folder / "new-001.png").read_bytes())
+
+    def test_cjk_fallback_fonts_read_in_position_order_without_touching_other_runs(self):
+        from io import BytesIO
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject,
+                                   NameObject, NumberObject)
+        from work.pdf_order import check_word_pdf
+        from work.office_render import document_convert
+        from contextlib import closing
+
+        def fixture(x):
+            with closing(PdfWriter()) as writer:
+                page = writer.add_blank_page(400, 250)
+                fonts = DictionaryObject()
+                for key, chars in (("/F1", "核步"), ("/F2", "对骤")):
+                    mapping = DecodedStreamObject()
+                    pairs = "\n".join(f"<{i:02X}> <{ord(char):04X}>" for i, char in enumerate(chars, 1))
+                    mapping.set_data(f"2 beginbfchar\n{pairs}\nendbfchar".encode("ascii"))
+                    fonts[NameObject(key)] = DictionaryObject({
+                        NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/TrueType"),
+                        NameObject("/BaseFont"): NameObject(key), NameObject("/FirstChar"): NumberObject(1),
+                        NameObject("/LastChar"): NumberObject(2),
+                        NameObject("/Widths"): ArrayObject([NumberObject(1000), NumberObject(1000)]),
+                        NameObject("/ToUnicode"): writer._add_object(mapping),
+                    })
+                page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): fonts})
+                content = DecodedStreamObject()
+                content.set_data((f"BT 10 180 Td /F1 12 Tf [<01> -1000 <02>] TJ 1 0 0 1 {x} 180 Tm "
+                                  "/F2 12 Tf [<01> -1000 <02>] TJ ET\nBT 10 130 Td /F1 12 Tf <0102> Tj ET").encode())
+                page[NameObject("/Contents")] = writer._add_object(content)
+                stream = BytesIO()
+                writer.write(stream)
+                return stream.getvalue()
+
+        with TemporaryDirectory() as folder:
+            source, target = Path(folder, "native.pdf"), Path(folder, "fixed.pdf")
+            data = fixture(22)
+            source.write_bytes(data)
+            self.assertNotIn("核对步骤", PdfReader(source).pages[0].extract_text())
+            for method in ("pdf-extract-text", "document-inspect"):
+                result = self.result(method, source, **({"start_page": 1, "end_page": 1} if method.startswith("pdf") else {}))
+                self.assertIn("核对步骤", str(result["pages"]))
+                self.assertEqual(result["text_order_normalized_pages"], [1])
+                self.assertTrue(result["warnings"])
+            info = document_convert(dict(path="report.docx", output_path=str(target)),
+                                    dict(host=dict(file=str(source), format="pdf", missingFonts=[])))
+            self.assertEqual(info["text_order_corrected_pages"], [1])
+            for method in ("pdf-extract-text", "document-inspect"):
+                result = self.result(method, target, **({"start_page": 1, "end_page": 1} if method.startswith("pdf") else {}))
+                self.assertNotIn("text_order_normalized_pages", result)
+                self.assertNotIn("warnings", result)
+            self.assertEqual(PdfReader(target).pages[0].extract_text().split(), ["核对步骤", "核步"])
+            self.assertEqual(source.read_bytes(), data)
+            self.assertEqual(check_word_pdf(target.read_bytes())[0], target.read_bytes())
+            ambiguous = fixture(190)
+            self.assertEqual(check_word_pdf(ambiguous)[0], ambiguous)
+            self.assertTrue(check_word_pdf(ambiguous)[1]["warnings"])
+            source.write_bytes(ambiguous)
+            uncertain = self.result("pdf-extract-text", source, start_page=1, end_page=1)
+            self.assertEqual(uncertain["text_order_uncertain_pages"], [1])
+            self.assertNotIn("text_order_normalized_pages", uncertain)
+            self.assertTrue(uncertain["warnings"])
+            self.assertEqual(source.read_bytes(), ambiguous)
+
+    def test_table_roundtrip_and_protection_after_host_recalculation(self):
+        from openpyxl import Workbook, load_workbook
+        from openpyxl.worksheet.formula import DataTableFormula
+        from work.office_render import document_recalculate
+        with TemporaryDirectory() as folder:
+            original, split, saved, bad = [Path(folder, name + ".xlsx") for name in ("base", "split", "saved", "bad")]
+            book = Workbook()
+            sheet = book.active
+            sheet["C2"] = "=A1*4"
+            sheet["C3"] = DataTableFormula(ref="C3:C5", r1="A1")
+            sheet["C4"] = 80
+            book.save(original)
+            for row in range(3, 6):
+                sheet[f"C{row}"] = f"=TABLE(C$2,$A$1,$B{row})"
+            # openpyxl does not compute formula values. Model Office's actual cached results.
+            raw = Path(folder) / "raw.xlsx"
+            book.save(raw)
+            with ZipFile(raw) as src, ZipFile(split, "w") as dst:
+                for name in src.namelist():
+                    data = src.read(name)
+                    if name == "xl/worksheets/sheet1.xml":
+                        for row in range(3, 6):
+                            end = f"$B{row})</f><v>".encode()
+                            data = data.replace(end, end + str((row - 2) * 40).encode())
+                    dst.writestr(name, data)
+            book.close()
+            host = {"host": {"file": str(split), "format": "xlsx", "missingFonts": []}}
+            def read(path):
+                return self.result("xlsx-read-range", path, sheet="Sheet", range="C4")["cells"][0]
+            def run():
+                return document_recalculate(dict(path=str(original), output_path=str(saved)), host)
+            self.assertEqual(read(original)["anchor"], "C3")
+            self.assertEqual(read(split)["formula_kind"], "table_formula")
+            self.assertEqual(run()["formula_changes"][0]["status"], "restored")
+            self.assertEqual(read(saved)["ref"], "C3:C5")
+            self.assertEqual(read(saved)["value"], 80)
+            for path in (original, split, saved):
+                self.assertFalse(read(path)["editable"])
+                with self.assertRaisesRegex(ValueError, "Sheet.*update 2.*C4"):
+                    self.result("xlsx-edit", path, output_path=str(bad),
+                                sheets=[dict(sheet="Sheet", cells=[dict(address="A1", value=2),
+                                                                   dict(address="C4", value=999)])])
+                self.assertFalse(bad.exists())
+            book = load_workbook(split)
+            book.active["C5"] = "=TABLE(C$2,$D$1,$B5)"
+            book.save(split)
+            book.close()
+            saved = bad
+            self.assertTrue(run()["warnings"])
+            self.assertEqual(read(saved)["formula_kind"], "table_formula")
+
+    def test_array_member_outside_query_and_blank_cells(self):
+        from openpyxl import Workbook
+        from openpyxl.worksheet.formula import ArrayFormula
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / "a.xlsx"
+            book = Workbook()
+            sheet = book.active
+            sheet["B1"] = ArrayFormula(ref="B1:B4", text="=A1:A4*2")
+            sheet.merge_cells("C1:C3")
+            sheet["D2"] = '="TABLE(A1)"'
+            book.save(source)
+            book.close()
+            data = self.result("xlsx-read-range", source, sheet="Sheet", range="B2:E2")["cells"]
+            batch = self.result("xlsx-read-ranges", source, ranges=[dict(sheet="Sheet", range="B2:E2"),
+                                                                    dict(sheet="Sheet", range="B2")])
+            self.assertEqual(batch["ranges"][0]["cells"], data)
+            self.assertFalse(batch["ranges"][1]["cells"][0]["editable"])
+            cells = {c["address"]: c for c in data}
+            self.assertEqual(cells["B2"]["anchor"], "B1")
+            self.assertFalse(cells["B2"]["editable"])
+            self.assertFalse(cells["C2"]["editable"])
+            self.assertTrue(cells["D2"]["editable"])
+            self.assertTrue(cells["E2"]["editable"])
+            self.assertNotIn("next_value_offset", cells["E2"])
+
+    def test_invalid_batches_identify_the_failed_item_and_leave_no_copy(self):
+        with TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, "Replacement 2 .*slide 1.*found 0"):
+                self.result("pptx-edit", "office.pptx", output_path=str(Path(folder, "deck.pptx")), replacements=[
+                    dict(slide=1, find="Grouped content", replacement="First", expected_matches=1),
+                    dict(slide=1, find="Not present", replacement="Second", expected_matches=1)])
+            with self.assertRaisesRegex(ValueError, "PDF field 2.*Department"):
+                self.result("pdf-fill-form", "office.pdf", output_path=str(Path(folder, "form.pdf")), fields=[
+                    dict(name="Department", value="Finance"), dict(name="Department", value="IT")])
+            with self.assertRaisesRegex(ValueError, "Worksheet 1.*update 2.*A1"):
+                self.invoke("xlsx-edit", output_path=str(Path(folder, "sheet.xlsx")), sheets=[
+                    dict(sheet="Details", cells=[dict(address="A1", value=1), dict(address="A1", value=2)])])
+            self.assertFalse(list(Path(folder).iterdir()))
+
+    def test_pdf_map_survives_nested_merge_and_page_selection(self):
+        with TemporaryDirectory() as folder:
+            source = str(FIXTURES / "office.pdf")
+            def merge(name, *sources):
+                return self.invoke("pdf-compose", sources=list(sources), output_path=str(Path(folder, name)))
+            first = merge("two.pdf", dict(path=source), dict(path=source))
+            self.assertEqual({e["source"] for e in first["field_map"]}, {1, 2})
+            second = merge("three.pdf", dict(path=first["output_path"]), dict(path=source))
+            names = self.result("pdf-inspect", second["output_path"])["field_names"]
+            self.assertEqual({e["to"] for e in second["field_map"]}, set(names))
+            self.assertEqual({e["from"] for e in second["field_map"] if e["source"] == 1},
+                             {e["to"] for e in first["field_map"]})
+            one = merge("one.pdf", dict(path=first["output_path"], start_page=2))
+            self.assertEqual(len(one["field_map"]), 1)
+            self.assertEqual(one["field_map"][0]["from"], one["field_map"][0]["to"])
+
+    def test_word_native_tables_position_edit_and_failure(self):
+        with TemporaryDirectory() as folder:
+            target, final = Path(folder, "form.docx"), Path(folder, "edited.docx")
+            table = dict(rows=[["部门", "数量"], ["市场", "3"]], after_paragraph=1)
+            self.invoke("docx-append-paragraphs", output_path=str(target), style="report", tables=[table],
+                        paragraphs=[dict(text="清单", heading_level=1), dict(text="结尾")])
+            self.assertEqual([b["text"] for b in self.result("docx-read-blocks", target)["blocks"]],
+                             ["清单", "部门\t数量\n市场\t3", "结尾"])
+            with self.assertRaisesRegex(ValueError, "Table 1.*Row 2"):
+                self.result("docx-edit", target, output_path=str(final), tables=[dict(rows=[["a"], ["a", "b"]])])
+            self.assertFalse(final.exists())
+            self.result("docx-edit", target, output_path=str(final), replacements=[
+                dict(block=2, row=2, column=2, find="3", replacement="4", expected_matches=1)],
+                tables=[dict(rows=[["new"]])])
+            blocks = self.result("docx-read-blocks", final)["blocks"]
+            self.assertTrue(any("市场\t4" in block["text"] for block in blocks))
+            self.assertEqual(blocks[-1]["text"], "new")
+
+    def test_sparse_page_numbers_are_used_in_render_names(self):
+        from work.office_render import document_render
+        from PIL import Image
+        with TemporaryDirectory() as folder:
+            source = str(Path(folder, "source.png"))
+            Image.new("RGB", (3, 3)).save(source)
+            images = [dict(path=source, page=n) for n in [1, 3, 5, 6]]
+            saved = document_render(dict(output_dir=folder, path="test.pdf"),
+                                    dict(host=dict(pageCount=6, images=images, missingFonts=[], dpi=72, renderer="pdf")))
+            for image in saved["images"]:
+                self.assertEqual(Path(image["output_path"]).stem, f"test-{image['page']:03d}")
 
     def test_handler_exports(self):
         for action in TOOLS.values():

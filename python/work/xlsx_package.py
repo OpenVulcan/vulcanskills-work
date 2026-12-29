@@ -10,8 +10,8 @@ from defusedxml.minidom import parseString
 from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter, range_boundaries
 
 from work.local_files import read_office_zip
-from work.office_documents import (main_part, namespace, related_part, relationship_base,
-                                     relationship_target, relationships, root_variant, xml_part)
+from work.office_documents import related_part
+from work.xlsx_regions import formula_region, worksheet_parts
 from work.opc_dom import REL, TYPES, add_dom, nodes, rels_name
 from work.write_documents import XML, checked_package, rewrite_package
 
@@ -34,12 +34,18 @@ def sheet_cells(sheet_data: Element, uri: str) -> Iterator[Element]:
 
 
 def formula_regions(sheet_data: Element, uri: str) -> list:
-    return [(formula.getAttribute("t"), range_boundaries(formula.getAttribute("ref")))
-            for cell in sheet_cells(sheet_data, uri) for formula in nodes(cell, uri, "f")
-            if formula.getAttribute("t") in ("array", "dataTable", "shared") and formula.hasAttribute("ref")]
+    result = []
+    for cell in sheet_cells(sheet_data, uri):
+        for formula in nodes(cell, uri, "f"):
+            attrs = dict(formula.attributes.items())
+            text = "".join(n.data for n in formula.childNodes if n.nodeType in (n.TEXT_NODE, n.CDATA_SECTION_NODE))
+            region = formula_region(cell.getAttribute("r"), attrs, text)
+            if region:
+                result.append(region)
+    return result
 
 
-def protect_ranges(sheet: Element, uri: str, addresses: list[str], formulas: list) -> None:
+def protect_ranges(sheet: Element, uri: str, addresses: list[str], formulas: list, name: str) -> None:
     """Reject changes in merged non-anchor cells or multi-cell formula regions.
     拒绝修改合并区域非锚点单元格以及跨单元格公式区域。
     """
@@ -47,15 +53,15 @@ def protect_ranges(sheet: Element, uri: str, addresses: list[str], formulas: lis
     # 使用工作表元数据和公式锚点声明的范围。
     regions = [("merged", range_boundaries(item.getAttribute("ref")))
                for group in nodes(sheet, uri, "mergeCells") for item in nodes(group, uri, "mergeCell")]
-    regions.extend(("formula", bounds) for _, bounds in formulas)
-    for address in addresses:
+    regions.extend(("formula", region.bounds) for region in formulas)
+    for index, address in enumerate(addresses, 1):
         # Explicit coordinates keep insertion and range checks consistent with the read tools.
         # 显式坐标使插入及范围校验与读取工具保持一致。
         row, column = coordinate_to_tuple(address)
         for kind, (left, top, right, bottom) in regions:
             if left <= column <= right and top <= row <= bottom:
                 if kind == "formula" or (column, row) != (left, top):
-                    raise ValueError(f"Cannot edit {address} inside a {kind} cell range.")
+                    raise ValueError(f"Sheet {name!r}, update {index}: Cannot edit {address} inside a {kind} cell range.")
 
 
 def ordered_cell(sheet_data: Element, uri: str, address: str) -> Element:
@@ -160,8 +166,9 @@ def drop_formula_caches(sheet_data: Element, uri: str, formulas: list) -> tuple[
     """
     # Only the anchor has <f> in an array or data table. Sweep stored rows without expanding sparse ranges.
     # 数组公式和模拟运算表只有锚点带 <f>。按已有行扫描，避免展开稀疏区域。
-    pending = sorted((top, bottom, left, right) for kind, (left, top, right, bottom) in formulas
-                     if kind in ("array", "dataTable") and (left != right or top != bottom))
+    pending = sorted((top, bottom, left, right) for region in formulas
+                     for left, top, right, bottom in (region.bounds,)
+                     if region.kind in ("array", "dataTable") and (left != right or top != bottom))
     active = []
     index = number = 0
     changed = replaced_shared = False
@@ -232,19 +239,6 @@ def reset_calculation(package: ZipFile, source: str, workbook: Element, uri: str
     omitted.update((chain, rels_name(chain)))
 
 
-def worksheet_parts(package: ZipFile, source: str, workbook: Element, uri: str, relation: str) -> dict[str, str]:
-    """Map declared worksheet names to their exact internal parts, excluding chart sheets.
-    将声明的工作表名称映射到准确内部部件，排除图表工作表。
-    """
-    # The relationship type, rather than a filename pattern, identifies worksheets.
-    # 由关系类型识别工作表，不依赖文件名模式。
-    targets = {record.attrib["Id"]: relationship_target(source, record)
-               for record in relationships(package, source) if record.get("Type") == relation + "/worksheet"}
-    return {sheet.getAttribute("name"): targets[identity]
-            for group in nodes(workbook, uri, "sheets") for sheet in nodes(group, uri, "sheet")
-            if (identity := sheet.getAttributeNS(relation, "id")) in targets}
-
-
 def write_workbook_copy(path: str, output_path: str, changes: dict[str, list[tuple[str, object, bool]]]) -> dict:
     """Edit selected cells and preserve every unrelated workbook member.
     编辑选定单元格，并保留所有无关的工作簿成员。
@@ -252,15 +246,13 @@ def write_workbook_copy(path: str, output_path: str, changes: dict[str, list[tup
     with checked_package(read_office_zip(path, ".xlsx")) as package:
         # Resolve the workbook vocabulary and physical sheet parts before editing.
         # 编辑前解析工作簿词汇表及实际工作表部件。
-        source = main_part(package)
-        variant = root_variant(xml_part(package, source), "spreadsheetml", "workbook")
-        uri = namespace("spreadsheetml", variant)[1:-1]
+        source, ns, sheets = worksheet_parts(package)
+        uri = ns[1:-1]
         workbook_doc = parseString(package.read(source), forbid_dtd=True)
         workbook = workbook_doc.documentElement
-        sheets = worksheet_parts(package, source, workbook, uri, relationship_base(variant))
-        for name in changes:
+        for index, name in enumerate(changes, 1):
             if name not in sheets:
-                raise ValueError(f"Unknown worksheet: {name!r}.")
+                raise ValueError(f"Worksheet {index}: Unknown worksheet: {name!r}.")
         # Only changed sheets and workbook calculation metadata are serialized.
         # 只序列化有改动的工作表和工作簿计算元数据。
         replacements = {}
@@ -275,10 +267,13 @@ def write_workbook_copy(path: str, output_path: str, changes: dict[str, list[tup
             if name in changes:
                 updates = changes[name]
                 addresses = [address for address, _, _ in updates]
-                protect_ranges(document.documentElement, uri, addresses, formulas)
-                for address, value, is_formula in updates:
+                protect_ranges(document.documentElement, uri, addresses, formulas, name)
+                for index, (address, value, is_formula) in enumerate(updates, 1):
                     cell = ordered_cell(data[0], uri, address)
-                    replaced_shared |= write_cell(cell, uri, value, is_formula)
+                    try:
+                        replaced_shared |= write_cell(cell, uri, value, is_formula)
+                    except ValueError as exc:
+                        raise ValueError(f"Sheet {name!r}, update {index} ({address}): {exc}") from exc
                 expand_dimension(document.documentElement, uri, addresses)
             changed, removed_shared = drop_formula_caches(data[0], uri, formulas)
             replaced_shared |= removed_shared

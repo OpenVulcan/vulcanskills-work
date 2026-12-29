@@ -6,6 +6,7 @@ from contextlib import closing
 from io import BytesIO
 from pypdf import PdfReader, PdfWriter
 
+from work.batch import operation
 from work.office import open_pdf, pdf_fields
 from work.output_files import write_new_file
 
@@ -34,34 +35,35 @@ def pdf_fill_form(args: dict, _context: dict) -> dict:
     if not 1 <= len(inputs) <= MAX_FORM_FIELDS:
         raise ValueError(f"Provide between 1 and {MAX_FORM_FIELDS} fields.")
     values = {}
-    for item in inputs:
-        # Validate all fields before cloning the document.
-        # 克隆文档前校验全部字段。
-        name = item["name"]
-        text = item["value"]
-        if name in values or name not in declared:
-            raise ValueError(f"Unknown or duplicate PDF field: {name!r}.")
-        if len(text) > MAX_FORM_TEXT:
-            raise ValueError(f"The value for PDF field {name!r} is too long.")
-        # The field type and flags distinguish text, choice, buttons, and read-only fields.
-        # 字段类型及标记区分文本、选项、按钮和只读字段。
-        field = declared[name]
-        kind = field.get("/FT")
-        flags = int(field.get("/Ff", 0))
-        if flags & 1:
-            raise ValueError(f"PDF field {name!r} is read-only.")
-        if kind == "/Btn" and not flags & (1 << 16):
-            # PDF button states are names, including the standard /Off state.
-            # PDF 按钮状态是名称，包括标准的 /Off 状态。
-            text = "/" + text.removeprefix("/")
-            if text not in field.get("/_States_", []):
-                raise ValueError(f"Invalid button state for PDF field {name!r}: {text!r}.")
-        elif kind == "/Ch":
-            if text not in field.get("/_States_", []) and not flags & (1 << 18):
-                raise ValueError(f"Unknown choice for PDF field {name!r}: {text!r}.")
-        elif kind != "/Tx":
-            raise ValueError(f"Unsupported PDF field type for {name!r}: {kind}.")
-        values[name] = text
+    for index, item in enumerate(inputs, 1):
+        with operation(f"PDF field {index} ({item['name']})"):
+            # Validate all fields before cloning the document.
+            # 克隆文档前校验全部字段。
+            name = item["name"]
+            text = item["value"]
+            if name in values or name not in declared:
+                raise ValueError(f"Unknown or duplicate PDF field: {name!r}.")
+            if len(text) > MAX_FORM_TEXT:
+                raise ValueError(f"The value for PDF field {name!r} is too long.")
+            # The field type and flags distinguish text, choice, buttons, and read-only fields.
+            # 字段类型及标记区分文本、选项、按钮和只读字段。
+            field = declared[name]
+            kind = field.get("/FT")
+            flags = int(field.get("/Ff", 0))
+            if flags & 1:
+                raise ValueError(f"PDF field {name!r} is read-only.")
+            if kind == "/Btn" and not flags & (1 << 16):
+                # PDF button states are names, including the standard /Off state.
+                # PDF 按钮状态是名称，包括标准的 /Off 状态。
+                text = "/" + text.removeprefix("/")
+                if text not in field.get("/_States_", []):
+                    raise ValueError(f"Invalid button state for PDF field {name!r}: {text!r}.")
+            elif kind == "/Ch":
+                if text not in field.get("/_States_", []) and not flags & (1 << 18):
+                    raise ValueError(f"Unknown choice for PDF field {name!r}: {text!r}.")
+            elif kind != "/Tx":
+                raise ValueError(f"Unsupported PDF field type for {name!r}: {kind}.")
+            values[name] = text
 
     with closing(PdfWriter(clone_from=reader)) as writer:
         writer.update_page_form_field_values(None, values, auto_regenerate=False)

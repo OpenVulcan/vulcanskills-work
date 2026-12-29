@@ -4,7 +4,7 @@
     "path": {
       "type": "string",
       "minLength": 1,
-      "description": "Absolute path to the local input file."
+      "description": "Absolute input path."
     },
     "start_block": {
       "type": "integer",
@@ -14,12 +14,12 @@
     "limit": {
       "type": "integer",
       "minimum": 1,
-      "description": "Number to return, at most 20. Defaults to 20."
+      "description": "Defaults to maximum."
     },
     "text_offset": {
       "type": "integer",
       "minimum": 0,
-      "description": "Zero-based character offset returned by a previous call. Select exactly one item when resuming."
+      "description": "Resume one item at the returned offset."
     }
   },
   "required": [

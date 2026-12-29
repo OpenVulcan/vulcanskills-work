@@ -15,6 +15,8 @@ from PIL import Image
 from work.local_files import read_local_file, read_office_zip
 from work.output_files import write_new_file, write_new_files
 from work.text_pages import document_text, single_item_offset
+from work.xlsx_recalculate import save_recalculated
+from work.pdf_order import check_word_pdf
 
 WINDOWS_LANGUAGES = {"eng": "en-US", "chi_sim": "zh-Hans-CN", "chi_tra": "zh-Hant-TW", "auto": ""}
 
@@ -24,14 +26,20 @@ def save_conversion(args: dict, context: dict) -> dict:
     if not host:
         raise ValueError("This action requires the official Work package and DSH Office.")
     extension = "." + host["format"]
+    details = {}
     if extension in {".txt", ".csv", ".pdf"}:
         data = read_local_file(host["file"], extension)
         if extension == ".pdf" and not data.startswith(b"%PDF-"):
             raise ValueError("DSH returned an invalid PDF.")
+        if extension == ".pdf" and Path(args["path"]).suffix.lower() in (".docx", ".doc"):
+            data, details = check_word_pdf(data)
     else:
         data = read_office_zip(host["file"], extension)
-    result = write_new_file(args["output_path"], extension, lambda stream: stream.write(data))
-    return {**result, "format": host["format"], "page_count": host.get("pageCount"),
+    if extension == ".xlsx" and Path(args["path"]).suffix.lower() == ".xlsx":
+        result = save_recalculated(args["path"], args["output_path"], data)
+    else:
+        result = write_new_file(args["output_path"], extension, lambda stream: stream.write(data))
+    return {**result, **details, "format": host["format"], "page_count": host.get("pageCount"),
             "missing_fonts": host["missingFonts"]}
 
 
@@ -67,7 +75,15 @@ def document_render(args: dict, context: dict) -> dict:
         # The index identifies a fragment even when a single worksheet yields several images.
         # 同一工作表可能拆为多张图，用序号避免重名。
         stem = Path(args["path"]).stem
-        paths = [str(folder / f"{stem}-{index:03d}.png") for index in range(1, len(images) + 1)]
+        paths = []
+        used = set()
+        for index, image in enumerate(images, 1):
+            number = image.get("page") or index
+            suffix = f"{number:03d}"
+            if suffix in used:
+                suffix += f"-part-{index:03d}"
+            used.add(suffix)
+            paths.append(str(folder / f"{stem}-{suffix}.png"))
     else:
         return result
 

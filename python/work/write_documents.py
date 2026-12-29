@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from defusedxml.minidom import parseString
 
+from work.batch import operation
 from work.local_files import read_office_zip
 from work.office_documents import (
     main_part, namespace, relationship_base, root_variant,
@@ -29,6 +30,8 @@ XML = "http://www.w3.org/XML/1998/namespace"
 MAX_PARAGRAPHS = 100
 MAX_EDIT_CHARS = 10000
 MAX_REPLACEMENTS = 100
+MAX_TABLES = 10
+MAX_TABLE_CELLS = 1000
 
 
 def checked_text(text: str) -> str:
@@ -153,17 +156,77 @@ def add_word_paragraph(document: Document, body: Element, word: str, specificati
     body.insertBefore(paragraph, section)
 
 
+def add_word_table(document, body, word, rows, header, report):
+    columns = len(rows[0])
+    table = document.createElementNS(word, "w:tbl")
+    table.setAttributeNS(XMLNS, "xmlns:w", word)
+    props = child(document, table, word, "tblPr")
+    width = child(document, props, word, "tblW")
+    width.setAttributeNS(word, "w:type", "pct")
+    width.setAttributeNS(word, "w:w", "5000")
+    borders = child(document, props, word, "tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        line = child(document, borders, word, edge)
+        for key, value in (("val", "single"), ("sz", "4"), ("color", "A6B9C5")):
+            line.setAttributeNS(word, "w:" + key, value)
+    grid = child(document, table, word, "tblGrid")
+    for _ in range(columns):
+        child(document, grid, word, "gridCol").setAttributeNS(word, "w:w", str(9000 // columns))
+    for index, values in enumerate(rows, 1):
+        if len(values) != columns:
+            raise ValueError(f"Row {index}: expected {columns} columns, found {len(values)}.")
+        row = child(document, table, word, "tr")
+        first = header and index == 1
+        if first:
+            child(document, child(document, row, word, "trPr"), word, "tblHeader")
+        for column, text in enumerate(values, 1):
+            cell = child(document, row, word, "tc")
+            if first or (report and index % 2 == 0):
+                shade = child(document, child(document, cell, word, "tcPr"), word, "shd")
+                shade.setAttributeNS(word, "w:fill", "D9EAF7" if first else "F2F6FA")
+            with operation(f"Row {index}, column {column}"):
+                add_word_paragraph(document, cell, word, {"text": text})
+    section = direct_word_children(body, word, "sectPr")
+    body.insertBefore(table, section[0] if section else None)
+
+
+def append_word_content(document, body, word, args):
+    paragraphs, tables = args.get("paragraphs", []), args.get("tables", [])
+    report = args.get("style") == "report"
+    if len(tables) > MAX_TABLES:
+        raise ValueError(f"Append at most {MAX_TABLES} Word tables.")
+    by_position = {}
+    total = 0
+    for index, spec in enumerate(tables, 1):
+        position = spec.get("after_paragraph", len(paragraphs))
+        rows = spec["rows"]
+        total += sum(map(len, rows))
+        if not 0 <= position <= len(paragraphs):
+            raise ValueError(f"Table {index}: after_paragraph must be between 0 and {len(paragraphs)}.")
+        if not rows or not rows[0] or total > MAX_TABLE_CELLS:
+            raise ValueError(f"Table {index}: provide nonempty rows and at most {MAX_TABLE_CELLS} cells per call.")
+        by_position.setdefault(position, []).append((index, spec))
+    for position in range(len(paragraphs) + 1):
+        if position:
+            with operation(f"Paragraph {position}"):
+                add_word_paragraph(document, body, word, paragraphs[position - 1], report)
+        for index, spec in by_position.get(position, []):
+            with operation(f"Table {index}"):
+                add_word_table(document, body, word, spec["rows"], spec.get("header_row", True), report)
+    return {"paragraphs_appended": len(paragraphs), "tables_appended": len(tables)}
+
+
 def docx_append_paragraphs(args: dict, _context: dict) -> dict:
     """Create a Word document or append ordered paragraphs to an existing copy.
     新建 Word 文档或按顺序向现有文档的副本追加段落。
     """
     # A missing source path is an explicit request to generate a blank document.
     # 省略源路径明确表示新建空白文档。
-    paragraphs = args["paragraphs"]
+    paragraphs = args.get("paragraphs", [])
     output_path = args["output_path"]
     source_path = args.get("path")
-    if not 1 <= len(paragraphs) <= MAX_PARAGRAPHS:
-        raise ValueError(f"Provide between 1 and {MAX_PARAGRAPHS} Word paragraphs.")
+    if not (paragraphs or args.get("tables")) or len(paragraphs) > MAX_PARAGRAPHS:
+        raise ValueError(f"Provide tables or up to {MAX_PARAGRAPHS} Word paragraphs.")
 
     if source_path is None:
         # A minimal Word package needs a main part, content types, and a root relationship.
@@ -171,14 +234,13 @@ def docx_append_paragraphs(args: dict, _context: dict) -> dict:
         document = getDOMImplementation().createDocument(WORD_NS, "w:document", None)
         document.documentElement.setAttributeNS(XMLNS, "xmlns:w", WORD_NS)
         body = child(document, document.documentElement, WORD_NS, "body")
-        for paragraph in paragraphs:
-            add_word_paragraph(document, body, WORD_NS, paragraph, args.get("style") == "report")
+        appended = append_word_content(document, body, WORD_NS, args)
         result = write_new_file(output_path, ".docx", lambda stream: create_word_package(stream, document))
     else:
         if "style" in args:
             raise ValueError("Style applies only to new Word documents.")
         return docx_edit(args, _context)
-    return {**result, "paragraphs_appended": len(paragraphs)}
+    return {**result, **appended}
 
 
 def create_word_package(stream, document: Document) -> None:
@@ -400,7 +462,7 @@ def replace_word_block(blocks, word, args):
 def docx_edit(args: dict, _context: dict) -> dict:
     changes = args.get("replacements", [])
     paragraphs = args.get("paragraphs", [])
-    if not (changes or paragraphs) or len(changes) > MAX_REPLACEMENTS or len(paragraphs) > MAX_PARAGRAPHS:
+    if not (changes or paragraphs or args.get("tables")) or len(changes) > MAX_REPLACEMENTS or len(paragraphs) > MAX_PARAGRAPHS:
         raise ValueError("Provide a bounded, nonempty Word edit batch.")
     with checked_package(read_office_zip(args["path"], ".docx")) as package:
         # Use the authoritative main document relationship and its namespace.
@@ -415,11 +477,16 @@ def docx_edit(args: dict, _context: dict) -> dict:
         # Read and write use identical one-based body block positions.
         # 读写共用同一套一基正文块位置。
         blocks = list(word_dom_blocks(bodies[0], word))
-        counts = [replace_word_block(blocks, word, edit) for edit in changes]
-        for item in paragraphs:
-            add_word_paragraph(document, bodies[0], word, item)
+        counts = []
+        for index, edit in enumerate(changes, 1):
+            location = f"block {edit['block']}"
+            if "row" in edit:
+                location += f", row {edit['row']}, column {edit.get('column')}"
+            with operation(f"Replacement {index} ({location})"):
+                counts.append(replace_word_block(blocks, word, edit))
+        appended = append_word_content(document, bodies[0], word, args)
         result = replace_package_member(package, part, document.toxml(encoding="UTF-8"), args["output_path"], ".docx")
-    return {**result, "matches_replaced": sum(counts), "paragraphs_appended": len(paragraphs)}
+    return {**result, "matches_replaced": sum(counts), **appended}
 
 
 def docx_replace_text(args: dict, context: dict) -> dict:

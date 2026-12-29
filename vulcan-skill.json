@@ -1,9 +1,9 @@
 {
   "id": "openvulcan.work",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "protocol": ">=1.1.0 <2.0.0",
   "name": "Vulcan Work",
-  "description": "Inspect, batch edit and verify Word, Excel, PowerPoint and PDF files in DSH. Save new copies, rendered pages and recalculated workbooks through native Office.",
+  "description": "Start here for script-free PDF forms, Excel formulas and recalculation, Word tables, PowerPoint and PDF conversion. Structured reads work without images. Activates bundled office when available.",
   "guide": "SKILL.md",
   "runtimes": {
     "python": {
@@ -20,7 +20,7 @@
   "tools": [
     {
       "id": "document_convert",
-      "description": "Convert Word, spreadsheet or presentation files via DSH Office to a new output_path. PDF is output only. Supply sheet only for CSV.",
+      "description": "Convert via Office with path, format and output_path. Check warnings and missing_fonts.",
       "runtime": "python",
       "entry": "python/work/office_render.py",
       "export": "document_convert",
@@ -29,7 +29,7 @@
     },
     {
       "id": "document_inspect",
-      "description": "Get a compact inventory of DOCX blocks and comments, XLSX visibility, actual ranges and formula caches, PPTX hidden slides and notes, or PDF text layers and forms.",
+      "description": "Inventory an unfamiliar file when targets are unknown. Skip for known ranges, page text or forms.",
       "runtime": "python",
       "entry": "python/work/inspect_documents.py",
       "export": "document_inspect",
@@ -38,7 +38,7 @@
     },
     {
       "id": "document_recalculate",
-      "description": "Recalculate XLS, XLSX or ODS through DSH Office and save a fresh XLSX or ODS. Check important cached results afterwards.",
+      "description": "Recalculate with path, format (xlsx or ods) and output_path. Verify caches and formula_changes.",
       "runtime": "python",
       "entry": "python/work/office_render.py",
       "export": "document_recalculate",
@@ -47,7 +47,7 @@
     },
     {
       "id": "document_render",
-      "description": "View DSH Office renderings of documents, PDFs and spreadsheets. Optionally save one PNG or an entire set. Use pages OR sheet and range.",
+      "description": "Image-capable models only. Preview path as PNGs. Use pages OR sheet and range.",
       "runtime": "python",
       "entry": "python/work/office_render.py",
       "export": "document_render",
@@ -56,7 +56,7 @@
     },
     {
       "id": "docx_append_paragraphs",
-      "description": "Write paragraphs or headings to a new Word document or an appended copy.",
+      "description": "Create DOCX or append to a copy. Supply paragraphs, tables or both.",
       "runtime": "python",
       "entry": "python/work/write_documents.py",
       "export": "docx_append_paragraphs",
@@ -65,7 +65,7 @@
     },
     {
       "id": "docx_edit",
-      "description": "Replace several paragraphs or table cells in order and optionally append paragraphs. Save one copy only if all match counts agree.",
+      "description": "Replace exact Word text by block or table cell. Optionally append paragraphs and tables.",
       "runtime": "python",
       "entry": "python/work/write_documents.py",
       "export": "docx_edit",
@@ -101,7 +101,7 @@
     },
     {
       "id": "pdf_compose",
-      "description": "Write a new PDF by joining ordered files or selected page ranges.",
+      "description": "Merge pages or forms in order. Set include_values=true to get names and values in field_map (output only).",
       "runtime": "python",
       "entry": "python/work/write_pdf_xlsx.py",
       "export": "pdf_compose",
@@ -110,7 +110,7 @@
     },
     {
       "id": "pdf_extract_text",
-      "description": "Extract bounded text for a range of one to ten pages from a local, unencrypted PDF. Scans require OCR.",
+      "description": "Read the text layer of 1–10 PDF pages. Form values require pdf_inspect.",
       "runtime": "python",
       "entry": "python/work/office.py",
       "export": "pdf_extract_text",
@@ -128,7 +128,7 @@
     },
     {
       "id": "pdf_inspect",
-      "description": "Get page counts and AcroForm field metadata from a local, unencrypted PDF. Set include_values to read stored field values.",
+      "description": "Read or verify form fields. Set include_values=true for values. Use pdf_extract_text for page text.",
       "runtime": "python",
       "entry": "python/work/office.py",
       "export": "pdf_inspect",
@@ -164,7 +164,7 @@
     },
     {
       "id": "pptx_edit",
-      "description": "Use original slide positions. Replace exact text, remove slides and append new slides in one copy. Keep at least one original slide.",
+      "description": "Replace, remove then append slides. Use original positions. Keep one original slide.",
       "runtime": "python",
       "entry": "python/work/pptx_structure.py",
       "export": "pptx_edit",
@@ -182,7 +182,7 @@
     },
     {
       "id": "pptx_extract_text",
-      "description": "Extract stored text from a range of PowerPoint slides in presentation order, including grouped shapes, tables, and optional speaker notes.",
+      "description": "Read slides, tables, grouped text and optional notes in presentation order.",
       "runtime": "python",
       "entry": "python/work/office_documents.py",
       "export": "pptx_extract_text",
@@ -209,7 +209,7 @@
     },
     {
       "id": "xlsx_edit",
-      "description": "Write several sheets into one workbook copy, or omit path to create a workbook. One batch per sheet. Recalculate separately to populate formula caches.",
+      "description": "Edit one batch per sheet or omit path to create. Recalculate formula caches afterwards.",
       "runtime": "python",
       "entry": "python/work/write_pdf_xlsx.py",
       "export": "xlsx_edit",
@@ -227,7 +227,7 @@
     },
     {
       "id": "xlsx_read_range",
-      "description": "Read up to 100 cells in a local XLSX worksheet. Return formulas and saved results separately without recalculating.",
+      "description": "Read a single A1 range or continue long text. For multiple ranges use xlsx_read_ranges.",
       "runtime": "python",
       "entry": "python/work/office.py",
       "export": "xlsx_read_range",
@@ -235,8 +235,17 @@
       "inputSchema": "schemas/xlsx-read-range.input.schema.json"
     },
     {
+      "id": "xlsx_read_ranges",
+      "description": "Read up to 10 ranges in ONE workbook (100 cells total). Confirm sheet names per file. Returns formulas, caches, editable, anchor and ref.",
+      "runtime": "python",
+      "entry": "python/work/office.py",
+      "export": "xlsx_read_ranges",
+      "invocation": "implicit",
+      "inputSchema": "schemas/xlsx-read-ranges.input.schema.json"
+    },
+    {
       "id": "xlsx_recalculate",
-      "description": "Recalculate a workbook using DSH Office and save a new XLSX copy. Read back the formulas and cached results to verify.",
+      "description": "Recalculate to XLSX. Verify cached values and formula_changes.",
       "runtime": "python",
       "entry": "python/work/office_render.py",
       "export": "xlsx_recalculate",

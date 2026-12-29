@@ -11,7 +11,8 @@ from openpyxl.utils.cell import coordinate_to_tuple
 from pypdf import PdfWriter
 from pypdf.generic import NameObject, TextStringObject
 
-from work.office import open_pdf
+from work.office import form_value, open_pdf, pdf_fields, MAX_LIST_ITEMS
+from work.batch import operation
 from work.output_files import write_new_file
 from work.xlsx_package import write_workbook_copy
 
@@ -22,9 +23,10 @@ MAX_COMPOSE_PAGES = 500
 MAX_CELL_UPDATES = 100
 
 
-def separate_pdf_forms(readers: list) -> None:
+def separate_pdf_forms(readers: list) -> dict:
     # pypdf matches both the qualified name and the short /T when filling a form.
     # pypdf 填写表单时既匹配全名也匹配短名 /T，冲突双方都需要分组。
+    prefixes = {}
     owners = {}
     conflicts = set()
     for index, reader in enumerate(readers, 1):
@@ -47,6 +49,8 @@ def separate_pdf_forms(readers: list) -> None:
                 field.indirect_reference.get_object()[NameObject("/TM")] = TextStringObject(prefix + "." + field["/TM"])
         if reader.add_form_topname(prefix) is None:
             raise ValueError("Cannot separate conflicting PDF form fields.")
+        prefixes[index] = prefix + "."
+    return prefixes
 
 
 def pdf_compose(args: dict, _context: dict) -> dict:
@@ -60,23 +64,42 @@ def pdf_compose(args: dict, _context: dict) -> dict:
         raise ValueError(f"Provide between 1 and {MAX_PDF_SOURCES} PDF sources.")
     inputs = []
     total = 0
-    for source in sources:
-        reader = open_pdf(source["path"])
-        page_count = len(reader.pages)
-        first = source.get("start_page", 1)
-        last = source.get("end_page", page_count)
-        if not 1 <= first <= last <= page_count:
-            raise ValueError(f"Select an ascending page range inside the PDF's {page_count} pages.")
-        total += last - first + 1
-        if total > MAX_COMPOSE_PAGES:
-            raise ValueError(f"Compose at most {MAX_COMPOSE_PAGES} pages per call.")
-        inputs.append((reader, (first - 1, last)))
-    if len(inputs) > 1:
-        separate_pdf_forms([reader for reader, _ in inputs])
+    for index, source in enumerate(sources, 1):
+        with operation(f"PDF source {index}"):
+            reader = open_pdf(source["path"])
+            page_count = len(reader.pages)
+            first = source.get("start_page", 1)
+            last = source.get("end_page", page_count)
+            if not 1 <= first <= last <= page_count:
+                raise ValueError(f"Select an ascending page range inside the PDF's {page_count} pages.")
+            total += last - first + 1
+            if total > MAX_COMPOSE_PAGES:
+                raise ValueError(f"Compose at most {MAX_COMPOSE_PAGES} pages per call.")
+            inputs.append((reader, (first - 1, last)))
+    readers = [reader for reader, _ in inputs]
+    names = [list(pdf_fields(reader)) for reader in readers]
+    prefixes = separate_pdf_forms(readers) if len(readers) > 1 else {}
     with closing(PdfWriter()) as writer:
         for reader, pages in inputs:
             writer.append(reader, pages=pages)
-        return {**write_new_file(args["output_path"], ".pdf", writer.write), "page_count": len(writer.pages)}
+        # Page selection can omit form fields. Report only the ones present in the result.
+        # 选页可能会移除字段，映射只返回实际写入的字段。
+        fields = pdf_fields(writer)
+        mapping = []
+        for index, original in enumerate(names, 1):
+            for name in original:
+                target = prefixes.get(index, "") + name
+                if target in fields:
+                    entry = {"source": index, "from": name, "to": target}
+                    if args.get("include_values", False):
+                        entry["value"] = form_value(fields[target])
+                    mapping.append(entry)
+                    if len(mapping) >= MAX_LIST_ITEMS:
+                        break
+            if len(mapping) >= MAX_LIST_ITEMS:
+                break
+        return {**write_new_file(args["output_path"], ".pdf", writer.write), "page_count": len(writer.pages),
+                "field_map": mapping, "field_count": len(fields), "field_map_truncated": len(fields) > len(mapping)}
 
 
 def normalize_updates(updates: list[dict]) -> list[tuple[str, object, bool]]:
@@ -89,29 +112,30 @@ def normalize_updates(updates: list[dict]) -> list[tuple[str, object, bool]]:
     # 规范地址能够识别大小写不同的重复项。
     addresses = set()
     normalized = []
-    for update in updates:
-        address = update["address"].upper()
-        if not fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,6}", address):
-            raise ValueError("Each update must specify one A1 cell address.")
-        # Explicitly reject addresses outside Excel's physical grid.
-        # 显式拒绝超出 Excel 实际网格的地址。
-        row, column = coordinate_to_tuple(address)
-        if row > 1048576 or column > 16384 or address in addresses:
-            raise ValueError(f"Invalid or duplicate Excel cell address: {address}.")
-        addresses.add(address)
-        has_value, has_formula = "value" in update, "formula" in update
-        if has_value == has_formula:
-            raise ValueError(f"Specify exactly one value or formula for {address}.")
-        value = update["value"] if has_value else update["formula"]
-        if isinstance(value, str) and (len(value) > 32767 or search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", value)):
-            raise ValueError(f"Excel text exceeds the cell limit or contains invalid XML characters at {address}.")
-        if has_formula and (not isinstance(value, str) or not value.startswith("=") or not 2 <= len(value) <= 8192):
-            raise ValueError(f"An explicit formula at {address} must begin with '=' and fit in 8192 characters.")
-        if value is not None and not isinstance(value, (str, bool, int, float)):
-            raise ValueError(f"Provide a scalar value or formula at {address}.")
-        if isinstance(value, float) and not isfinite(value):
-            raise ValueError(f"Excel numeric values must be finite at {address}.")
-        normalized.append((address, value, has_formula))
+    for index, update in enumerate(updates, 1):
+        with operation(f"update {index} ({update['address']})"):
+            address = update["address"].upper()
+            if not fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,6}", address):
+                raise ValueError("Each update must specify one A1 cell address.")
+            # Explicitly reject addresses outside Excel's physical grid.
+            # 显式拒绝超出 Excel 实际网格的地址。
+            row, column = coordinate_to_tuple(address)
+            if row > 1048576 or column > 16384 or address in addresses:
+                raise ValueError(f"Invalid or duplicate Excel cell address: {address}.")
+            addresses.add(address)
+            has_value, has_formula = "value" in update, "formula" in update
+            if has_value == has_formula:
+                raise ValueError(f"Specify exactly one value or formula for {address}.")
+            value = update["value"] if has_value else update["formula"]
+            if isinstance(value, str) and (len(value) > 32767 or search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", value)):
+                raise ValueError(f"Excel text exceeds the cell limit or contains invalid XML characters at {address}.")
+            if has_formula and (not isinstance(value, str) or not value.startswith("=") or not 2 <= len(value) <= 8192):
+                raise ValueError(f"An explicit formula at {address} must begin with '=' and fit in 8192 characters.")
+            if value is not None and not isinstance(value, (str, bool, int, float)):
+                raise ValueError(f"Provide a scalar value or formula at {address}.")
+            if isinstance(value, float) and not isfinite(value):
+                raise ValueError(f"Excel numeric values must be finite at {address}.")
+            normalized.append((address, value, has_formula))
     return normalized
 
 
@@ -169,32 +193,34 @@ def xlsx_edit(args: dict, _context: dict) -> dict:
     if not 1 <= len(sheets) <= 10:
         raise ValueError("Provide one to ten worksheet edits.")
     seen = set()
-    for spec in sheets:
-        name = spec["sheet"]
-        if not 1 <= len(name) <= 31 or name.casefold() in seen:
-            raise ValueError("Provide distinct worksheet names between 1 and 31 characters.")
-        seen.add(name.casefold())
-        layout = {"header_row", "total_row", "column_formats"}.intersection(spec)
-        if "path" in args and ("style" in spec or layout):
-            raise ValueError("Style options apply only when creating a workbook.")
-        if layout and spec.get("style") != "report":
-            raise ValueError("Row and column formatting options require the report style.")
-        changes[name] = normalize_updates(spec["cells"])
+    for index, spec in enumerate(sheets, 1):
+        with operation(f"Worksheet {index} ({spec['sheet']})"):
+            name = spec["sheet"]
+            if not 1 <= len(name) <= 31 or name.casefold() in seen:
+                raise ValueError("Provide distinct worksheet names between 1 and 31 characters.")
+            seen.add(name.casefold())
+            layout = {"header_row", "total_row", "column_formats"}.intersection(spec)
+            if "path" in args and ("style" in spec or layout):
+                raise ValueError("Style options apply only when creating a workbook.")
+            if layout and spec.get("style") != "report":
+                raise ValueError("Row and column formatting options require the report style.")
+            changes[name] = normalize_updates(spec["cells"])
     if "path" in args:
         result = write_workbook_copy(args["path"], args["output_path"], changes)
     else:
         with closing(Workbook()) as workbook:
             workbook.remove(workbook.active)
-            for spec in sheets:
-                sheet = workbook.create_sheet(spec["sheet"])
-                updates = changes[sheet.title]
-                for address, value, is_formula in updates:
-                    cell = sheet[address]
-                    cell.value = value
-                    if not is_formula and isinstance(value, str):
-                        cell.data_type = "s"
-                if spec.get("style") == "report":
-                    style_sheet(sheet, updates, spec)
+            for index, spec in enumerate(sheets, 1):
+                with operation(f"Worksheet {index} ({spec['sheet']})"):
+                    sheet = workbook.create_sheet(spec["sheet"])
+                    updates = changes[sheet.title]
+                    for address, value, is_formula in updates:
+                        cell = sheet[address]
+                        cell.value = value
+                        if not is_formula and isinstance(value, str):
+                            cell.data_type = "s"
+                    if spec.get("style") == "report":
+                        style_sheet(sheet, updates, spec)
             result = write_new_file(args["output_path"], ".xlsx", workbook.save)
     return {**result, "sheets_written": len(changes), "cells_written": sum(map(len, changes.values())),
             "formula_cache": "not_recalculated"}

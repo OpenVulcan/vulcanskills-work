@@ -10,6 +10,7 @@ from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 
 from work.local_files import read_office_zip
 from work.office import open_pdf, pdf_fields
+from work.pdf_order import pdf_page_text
 from work.office_documents import (
     main_part, namespace, pptx_extract_text, related_part, relationship_base, relationships,
     relationship_target, root_variant, word_blocks, word_block_text, xml_part,
@@ -92,10 +93,11 @@ def document_inspect(args, context):
         count = len(reader.pages)
         selected, cursor = select_items(range(1, count + 1), start, limit, MAX_ITEMS)
         pages = []
+        notices = {}
         for number in selected:
-            text = reader.pages[number - 1].extract_text().strip()
+            text = pdf_page_text(reader.pages[number - 1], number, notices).strip()
             pages.append({"page": number, "has_text": bool(text), "preview": text[:120]})
-        return {"format": kind, "page_count": count, "field_count": len(pdf_fields(reader)),
+        return {"format": kind, "page_count": count, "field_count": len(pdf_fields(reader)), **notices,
                 "pages": pages, "next_start": cursor}
     if kind == "pptx":
         info = pptx_extract_text({"path": path, "start_slide": start, "limit": limit, "include_notes": True}, context)

@@ -9,7 +9,7 @@
     "output_path": {
       "type": "string",
       "minLength": 1,
-      "description": "Unused absolute output path in an existing directory."
+      "description": "Unused absolute path in an existing folder."
     },
     "sheets": {
       "type": "array",
@@ -63,7 +63,7 @@
               "plain",
               "report"
             ],
-            "description": "New files only. Use report for styled headings or slides, or fitted columns and a banded table. Default plain."
+            "description": "New files only. Default plain."
           },
           "header_row": {
             "type": "integer",

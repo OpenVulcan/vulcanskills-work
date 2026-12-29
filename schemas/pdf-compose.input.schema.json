@@ -11,7 +11,7 @@
           "path": {
             "type": "string",
             "minLength": 1,
-            "description": "Absolute path to the existing source file."
+            "description": "Absolute input path."
           },
           "start_page": {
             "type": "integer",
@@ -33,7 +33,11 @@
     "output_path": {
       "type": "string",
       "minLength": 1,
-      "description": "Absolute path for the new output file in an existing directory. The path must be unused."
+      "description": "Unused absolute path in an existing folder."
+    },
+    "include_values": {
+      "type": "boolean",
+      "description": "Include current field values in the returned field_map. Off by default."
     }
   },
   "required": [

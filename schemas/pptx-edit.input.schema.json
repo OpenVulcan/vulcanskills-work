@@ -4,12 +4,12 @@
     "path": {
       "type": "string",
       "minLength": 1,
-      "description": "Absolute path to the original file."
+      "description": "Absolute input path."
     },
     "output_path": {
       "type": "string",
       "minLength": 1,
-      "description": "Unused absolute output path in an existing directory."
+      "description": "Unused absolute path in an existing folder."
     },
     "replacements": {
       "type": "array",
