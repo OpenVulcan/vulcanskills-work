@@ -14,7 +14,7 @@
     "range": {
       "type": "string",
       "pattern": "^\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6}(?::\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6})?$",
-      "description": "One cell or a rectangular A1 range in that worksheet."
+      "description": "One cell or a rectangular A1 range, automatically batched up to 1,000 cells."
     },
     "text_offset": {
       "type": "integer",

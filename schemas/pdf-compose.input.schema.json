@@ -33,16 +33,32 @@
     "output_path": {
       "type": "string",
       "minLength": 1,
-      "description": "Unused absolute path in an existing folder."
+      "description": "Only for a final file. Unused absolute path in an existing folder. Omit for intermediate=true."
     },
     "include_values": {
       "type": "boolean",
       "description": "Include current field values in the returned field_map. Off by default."
+    },
+    "intermediate": {
+      "type": "boolean",
+      "const": true,
+      "description": "Use true instead of output_path before pdf_fill_form. Pass the returned output_path as path. Automatically cleaned after success."
     }
   },
   "required": [
-    "sources",
-    "output_path"
+    "sources"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "required": [
+        "output_path"
+      ]
+    },
+    {
+      "required": [
+        "intermediate"
+      ]
+    }
+  ]
 }

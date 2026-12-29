@@ -13,7 +13,7 @@ from pypdf.generic import NameObject, TextStringObject
 
 from work.office import form_value, open_pdf, pdf_fields, MAX_LIST_ITEMS
 from work.batch import operation
-from work.output_files import write_new_file
+from work.output_files import stage_receipt, work_destination, write_new_file
 from work.xlsx_package import write_workbook_copy
 
 # Keep each call bounded regardless of which host validates the schema.
@@ -53,7 +53,7 @@ def separate_pdf_forms(readers: list) -> dict:
     return prefixes
 
 
-def pdf_compose(args: dict, _context: dict) -> dict:
+def pdf_compose(args: dict, context: dict) -> dict:
     """Write a new PDF from the ordered source files or inclusive page ranges.
     按输入文件或包含端点的页码范围生成新的 PDF。
     """
@@ -98,7 +98,8 @@ def pdf_compose(args: dict, _context: dict) -> dict:
                         break
             if len(mapping) >= MAX_LIST_ITEMS:
                 break
-        return {**write_new_file(args["output_path"], ".pdf", writer.write), "page_count": len(writer.pages),
+        result = write_new_file(work_destination(args, context, ".pdf"), ".pdf", writer.write)
+        return {**stage_receipt(args, result, "pdf_fill_form"), "page_count": len(writer.pages),
                 "field_map": mapping, "field_count": len(fields), "field_map_truncated": len(fields) > len(mapping)}
 
 
@@ -187,7 +188,8 @@ def style_sheet(sheet, updates, spec):
     sheet.page_setup.fitToHeight = 0
 
 
-def xlsx_edit(args: dict, _context: dict) -> dict:
+def xlsx_edit(args: dict, context: dict) -> dict:
+    output = work_destination(args, context, ".xlsx")
     changes = {}
     sheets = args["sheets"]
     if not 1 <= len(sheets) <= 10:
@@ -206,7 +208,7 @@ def xlsx_edit(args: dict, _context: dict) -> dict:
                 raise ValueError("Row and column formatting options require the report style.")
             changes[name] = normalize_updates(spec["cells"])
     if "path" in args:
-        result = write_workbook_copy(args["path"], args["output_path"], changes)
+        result = write_workbook_copy(args["path"], output, changes)
     else:
         with closing(Workbook()) as workbook:
             workbook.remove(workbook.active)
@@ -221,8 +223,8 @@ def xlsx_edit(args: dict, _context: dict) -> dict:
                             cell.data_type = "s"
                     if spec.get("style") == "report":
                         style_sheet(sheet, updates, spec)
-            result = write_new_file(args["output_path"], ".xlsx", workbook.save)
-    return {**result, "sheets_written": len(changes), "cells_written": sum(map(len, changes.values())),
+            result = write_new_file(output, ".xlsx", workbook.save)
+    return {**stage_receipt(args, result, "xlsx_recalculate"), "sheets_written": len(changes), "cells_written": sum(map(len, changes.values())),
             "formula_cache": "not_recalculated"}
 
 

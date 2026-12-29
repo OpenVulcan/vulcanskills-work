@@ -8,7 +8,7 @@ from pypdf import PdfReader, PdfWriter
 
 from work.batch import operation
 from work.office import open_pdf, pdf_fields
-from work.output_files import write_new_file
+from work.output_files import finish_stage, write_new_file
 
 # Cap the number of input fields and the length written into each field.
 # 限制传入字段数量和每个字段的写入长度。
@@ -16,7 +16,7 @@ MAX_FORM_FIELDS = 100
 MAX_FORM_TEXT = 10000
 
 
-def pdf_fill_form(args: dict, _context: dict) -> dict:
+def pdf_fill_form(args: dict, context: dict) -> dict:
     """Write text and choices to named PDF form fields and publish a new copy.
     向具名 PDF 表单字段写入文本或选项，并发布新副本。
     """
@@ -81,4 +81,6 @@ def pdf_fill_form(args: dict, _context: dict) -> dict:
                 raise ValueError("PDF form values did not round-trip in the generated document.")
 
         result = write_new_file(args["output_path"], ".pdf", generate)
-    return {**result, "fields_written": len(values)}
+    return {**result, **finish_stage(args, context), "fields_written": len(values),
+            "verification_hint": "For multiple deliverables defer pdf_inspect to the final document_readback "
+                                 "with include_values=true. Page text does not verify form fields."}

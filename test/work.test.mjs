@@ -31,15 +31,49 @@ test('package, host declaration and action schemas agree', () => {
   assert(actions.size > 0)
 })
 
+const guide = readFileSync(manifest.guide, 'utf8')
+const examples = [...guide.matchAll(/```json\s*([\s\S]*?)```/g)].map(match => JSON.parse(match[1]))
+
+test('guide discovery and sheet mapping examples use declared IDs and the workbook batch contract', () => {
+  const query = examples.find(item => item.operation === 'describe')
+  assert.equal(query.skill, 'vulcan-work')
+  assert(query.actions.length > 1 && new Set(query.actions).size === query.actions.length)
+  for (const id of query.actions) assert(manifest.tools.some(tool => tool.id === id), id)
+  const batch = examples.find(item => item.action === 'xlsx_list_sheets')
+  assert.equal(batch.operation, 'call')
+  assert.equal(batch.skill, query.skill)
+  assert(query.actions.includes(batch.action))
+  assert.deepEqual(Object.keys(batch.arguments), ['paths'])
+  const schema = read(manifest.tools.find(tool => tool.id === batch.action).inputSchema)
+  assert(batch.arguments.paths.length > 1 && batch.arguments.paths.length <= schema.properties.paths.maxItems)
+})
+
 test('the Work conversion example supplies the declared arguments instead of native Office parameters', () => {
-  const guide = readFileSync(manifest.guide, 'utf8')
-  const { skill, action, arguments: example } = JSON.parse(guide.split('```json')[1].split('```')[0])
+  const { skill, action, arguments: example } = examples.find(item => item.action === 'document_convert')
   assert.equal(skill, 'vulcan-work')
   const convert = manifest.tools.find(tool => tool.id === action)
   const schema = read(convert.inputSchema)
   for (const key of schema.required) assert(Object.hasOwn(example, key), key)
   for (const key of Object.keys(example)) assert(Object.hasOwn(schema.properties, key), key)
   assert(schema.properties.format.enum.includes(example.format))
+})
+
+test('readback guide and schema share the single-file reader contracts', () => {
+  const query = examples.find(item => item.operation === 'describe')
+  const { action, skill, arguments: { files } } = examples.find(item => item.action === 'document_readback')
+  assert.equal(skill, query.skill)
+  assert(query.actions.includes(action))
+  const schema = id => read(manifest.tools.find(tool => tool.id === id).inputSchema).properties
+  const batch = schema(action).files
+  assert(files.length <= batch.maxItems)
+  assert.equal(new Set(files.map(f => f.path)).size, files.length)
+  for (const file of files) {
+    for (const key of Object.keys(file)) assert(Object.hasOwn(batch.items.properties, key), key)
+  }
+  const { ranges, start_page, end_page } = batch.items.properties
+  assert.deepEqual(ranges, schema('xlsx_read_ranges').ranges)
+  assert.deepEqual(start_page, schema('pdf_extract_text').start_page)
+  assert.deepEqual(end_page, schema('pdf_extract_text').end_page)
 })
 
 test('document handlers use DSH desktop Python', () => {

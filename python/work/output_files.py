@@ -4,13 +4,63 @@
 
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
+from hashlib import file_digest
 from os import fsync, link, name, path as os_path, rename
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 from typing import BinaryIO
 from zipfile import ZipFile
 
 from work.local_files import MAX_INPUT_BYTES, validate_expanded_size
+
+
+def work_destination(args: dict, context: dict, extension: str) -> str:
+    if args.get("intermediate") is True and "output_path" not in args:
+        workspace = Path(context["workspace"])
+        if not workspace.is_absolute() or not workspace.is_dir():
+            raise ValueError("An intermediate requires an existing absolute workspace.")
+        return str(workspace / f".vulcan-work-{uuid4().hex}{extension}")
+    if "intermediate" in args or "output_path" not in args:
+        raise ValueError("Choose either intermediate=true or an unused output_path.")
+    return args["output_path"]
+
+
+def file_identity(path: Path) -> str:
+    info = path.lstat()
+    if not S_ISREG(info.st_mode) or info.st_size > MAX_INPUT_BYTES:
+        raise ValueError("Invalid intermediate file.")
+    with path.open("rb") as stream:
+        digest = file_digest(stream, "sha256").hexdigest()
+    return f"{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}:{digest}"
+
+
+def stage_receipt(args: dict, result: dict, next_action: str) -> dict:
+    if not args.get("intermediate"):
+        return result
+    return {**result, "intermediate": True, "stage_identity": file_identity(Path(result["output_path"])),
+            "next_action": next_action,
+            "next_step": "Pass this output_path as path and use an unused final output_path. "
+                         "Work removes the unchanged intermediate after success."}
+
+
+def finish_stage(args: dict, context: dict) -> dict:
+    # Only the host can return this agent's receipt. Never discover scratch files by scanning.
+    # 只接收宿主为本会话回传的凭据，不通过扫描或文件名猜测待清理文件。
+    identity = (context.get("host") or {}).get("stage_identity")
+    if not identity:
+        return {}
+    path = Path(args["path"])
+    try:
+        if (path.parent == Path(context["workspace"]) and path.name.startswith(".vulcan-work-")
+                and file_identity(path) == identity):
+            path.unlink()
+            return {"intermediate_removed": True}
+    except (OSError, ValueError):
+        pass
+    return {"intermediate_removed": False,
+            "cleanup_warning": "Final file saved. The intermediate was changed, missing or unavailable for cleanup."}
 
 
 def new_destination(raw_path: str, extension: str) -> Path:

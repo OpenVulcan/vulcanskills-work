@@ -13,7 +13,7 @@ from time import monotonic
 from PIL import Image
 
 from work.local_files import read_local_file, read_office_zip
-from work.output_files import write_new_file, write_new_files
+from work.output_files import finish_stage, write_new_file, write_new_files
 from work.text_pages import document_text, single_item_offset
 from work.xlsx_recalculate import save_recalculated
 from work.pdf_order import check_word_pdf
@@ -33,17 +33,37 @@ def save_conversion(args: dict, context: dict) -> dict:
             raise ValueError("DSH returned an invalid PDF.")
         if extension == ".pdf" and Path(args["path"]).suffix.lower() in (".docx", ".doc"):
             data, details = check_word_pdf(data)
+            details["verification_hint"] = (
+                "For multiple deliverables request page text in the final document_readback only. "
+                "Supply start_page and end_page."
+            )
     else:
         data = read_office_zip(host["file"], extension)
     if extension == ".xlsx" and Path(args["path"]).suffix.lower() == ".xlsx":
         result = save_recalculated(args["path"], args["output_path"], data)
+        result.update(finish_stage(args, context))
     else:
         result = write_new_file(args["output_path"], extension, lambda stream: stream.write(data))
     return {**result, **details, "format": host["format"], "page_count": host.get("pageCount"),
             "missing_fonts": host["missingFonts"]}
 
 
-pptx_export_preview = xlsx_recalculate = document_convert = document_recalculate = save_conversion
+pptx_export_preview = document_convert = document_recalculate = save_conversion
+
+
+def xlsx_recalculate(args: dict, context: dict) -> dict:
+    # A successful host conversion confirms execution, not the accuracy of every cached value.
+    # 宿主重算成功只证明已经执行，结果仍需要按公式核对。
+    result = save_conversion(args, context)
+    return {
+        **result,
+        "recalculated_by": "document_recalculate",
+        "verification_hint": (
+            "Check caches once against the formula and inputs. For multiple files defer this to document_readback. "
+            "For elementwise arrays, unchanged inputs can keep their prior results. "
+            "If consistent, finish. Report any mismatch without switching engines."
+        ),
+    }
 
 
 def export_png(path, stream):

@@ -88,6 +88,71 @@ class OfficeEntryTests(unittest.TestCase):
     def invoke(self, entry: str, **arguments: object) -> dict:
         return invoke(entry, arguments)
 
+    def test_readback_matches_individual_readers_and_hides_field_values_by_default(self):
+        from unittest.mock import patch
+        from work import office
+
+        with TemporaryDirectory() as tmp:
+            text = Path(tmp) / "page.pdf"
+            write_pdf_fixture(text, "Delivered")
+            files = [
+                {"path": str(FIXTURES / "office.docx")},
+                {"path": str(FIXTURES / "office.xlsx"), "ranges": [
+                    {"sheet": "Data", "range": "C1:D1"}, {"sheet": "Hidden", "range": "A1"}]},
+                {"path": str(FIXTURES / "office.pdf")},
+                {"path": str(text), "start_page": 1, "end_page": 1},
+            ]
+            actions = ["docx_read_blocks", "xlsx_read_ranges", "pdf_inspect", "pdf_extract_text"]
+            expected = [{"path": item["path"], "data": invoke(action, item)}
+                        for action, item in zip(actions, files, strict=True)]
+            with patch.object(office, "read_office_zip", wraps=office.read_office_zip) as read:
+                result = self.invoke("document_readback", files=files)
+                read.assert_called_once_with(files[1]["path"], ".xlsx")
+            self.assertEqual(result["failed"], 0)
+            self.assertEqual(result["results"], expected)
+            self.assertNotIn("value", result["results"][2]["data"]["fields"][0])
+            fields = self.invoke("document_readback", files=[dict(files[2], include_values=True)])
+            self.assertIn("value", fields["results"][0]["data"]["fields"][0])
+
+    def test_readback_keeps_independent_results_and_refreshes_changed_files(self):
+        with TemporaryDirectory() as tmp:
+            page = Path(tmp) / "page.pdf"
+            write_pdf_fixture(page, "Before")
+            broken = Path(tmp) / "broken.docx"
+            broken.write_bytes(b"invalid ZIP")
+            item = {"path": str(page), "start_page": 1, "end_page": 1}
+            result = self.invoke("document_readback", files=[
+                {"path": str(broken)}, item, {"path": str(FIXTURES / "office.xlsx"),
+                                              "ranges": [{"sheet": "Data", "range": "A1:XFD1048576"}]},
+            ])
+            self.assertEqual(result["failed"], 2)
+            first, saved, last = result["results"]
+            self.assertTrue(first["error"])
+            self.assertTrue(last["error"])
+            self.assertIn("Before", saved["data"]["pages"][0]["text"])
+            write_pdf_fixture(page, "After")
+            refreshed = self.invoke("document_readback", files=[item])
+            self.assertIn("After", refreshed["results"][0]["data"]["pages"][0]["text"])
+
+    def test_readback_rejects_duplicate_paths_invalid_combinations_and_oversize_batches(self):
+        from unittest.mock import patch
+        from work.readback import MAX_READBACK_FILES
+        pdf = {"path": str(FIXTURES / "office.pdf")}
+        word = {"path": str(FIXTURES / "office.docx")}
+        schema = json.loads((ROOT / TOOLS["document_readback"]["inputSchema"]).read_text(encoding="utf-8"))
+        self.assertEqual(schema["properties"]["files"]["maxItems"], MAX_READBACK_FILES)
+        with patch("work.readback.read_saved_file") as read:
+            for files in [[], [pdf, dict(pdf, include_values=True)],
+                          [{"path": f"{i}.docx"} for i in range(MAX_READBACK_FILES + 1)]]:
+                with self.assertRaises(ValueError):
+                    self.invoke("document_readback", files=files)
+            read.assert_not_called()
+        invalid = [dict(word, start_page=1), dict(pdf, start_page=1, end_page=1, include_values=True),
+                   {"path": str(FIXTURES / "office.xlsx")}, {"path": str(FIXTURES / "office.pptx")}]
+        response = self.invoke("document_readback", files=invalid)
+        self.assertEqual(response["failed"], len(invalid))
+        self.assertTrue(all("error" in entry and "data" not in entry for entry in response["results"]))
+
     def test_pdf_inspect(self) -> None:
         """Confirm the tool returns page counts and interactive form names.
         确认工具返回页数和交互表单字段名。
@@ -118,6 +183,54 @@ class OfficeEntryTests(unittest.TestCase):
         self.assertIn({"name": "Hidden", "visibility": "hidden"}, result["sheets"])
         self.assertEqual(result["sheet_count"], 2)
 
+    def test_workbook_map_preserves_ownership_and_has_per_file_continuations(self):
+        from openpyxl import Workbook
+        from work.office import MAX_LIST_ITEMS
+
+        with TemporaryDirectory() as tmp:
+            first = str(FIXTURES / "office.xlsx")
+            second = str(Path(tmp) / "second.xlsx")
+            book = Workbook()
+            book.active.title = "Data"
+            for i in range(MAX_LIST_ITEMS // 2):
+                book.create_sheet(f"Other{i}")
+            book.save(second)
+            book.close()
+            paths = [first, second]
+            items = invoke("xlsx_list_sheets", {"paths": paths})["workbooks"]
+            self.assertEqual([item["path"] for item in items], paths)
+            self.assertEqual(items[0]["sheets"], self.result("xlsx-list-sheets", "office.xlsx")["sheets"])
+            self.assertIsNone(items[0]["next_sheet"])
+            self.assertNotIn("Hidden", [s["name"] for s in items[1]["sheets"]])
+            tail = invoke("xlsx_list_sheets", {"path": second, "start_sheet": items[1]["next_sheet"]})
+            self.assertEqual(items[1]["sheets"] + tail["sheets"], invoke("xlsx_list_sheets", {"path": second})["sheets"])
+            with self.assertRaisesRegex(ValueError, "Workbook 2"):
+                invoke("xlsx_list_sheets", {"paths": [first, "relative.xlsx"]})
+
+    def test_workbook_map_rejects_ambiguous_or_unbounded_batches(self):
+        from work.office import MAX_XLSX_WORKBOOKS
+        schema = json.loads((ROOT / TOOLS["xlsx_list_sheets"]["inputSchema"]).read_text(encoding="utf-8"))
+        self.assertEqual(schema["properties"]["paths"]["maxItems"], MAX_XLSX_WORKBOOKS)
+        path = str(FIXTURES / "office.xlsx")
+        for args in [{"paths": []}, {"path": path, "paths": [path]}, {"paths": [path], "limit": 1},
+                     {"paths": [path, path]}, {"paths": [str(i) for i in range(MAX_XLSX_WORKBOOKS + 1)]}]:
+            with self.assertRaises(ValueError):
+                invoke("xlsx_list_sheets", args)
+
+    def test_batch_reuses_covered_cells_only_on_the_same_sheet_and_snapshot(self):
+        from unittest.mock import patch
+        from work import office
+
+        ranges = [dict(sheet="Data", range=ref) for ref in ("A1:C2", "$B$1:C2", "a1", "A1:C2")]
+        ranges.append(dict(sheet="Hidden", range="A1"))
+        expected = [self.result("xlsx-read-range", "office.xlsx", **r) for r in ranges]
+        with patch.object(office, "read_cells", wraps=office.read_cells) as read:
+            result = self.result("xlsx-read-ranges", "office.xlsx", ranges=ranges)
+            self.assertEqual(result["ranges"], expected)
+            self.assertEqual(read.call_count, 2)
+            self.result("xlsx-read-ranges", "office.xlsx", ranges=ranges[:1])
+            self.assertEqual(read.call_count, 3)
+
     def test_batch_ranges_share_a_snapshot_and_preserve_single_range_results(self):
         from unittest.mock import patch
         from work import office
@@ -132,10 +245,67 @@ class OfficeEntryTests(unittest.TestCase):
             read.assert_called_once()
             self.assertEqual(annotate.call_count, 2)
 
+    def test_large_selections_stream_once_across_boundaries_in_all_readers(self):
+        from unittest.mock import patch
+        from work import office
+
+        sizes = []
+        original = office.read_cells
+
+        def batches(*args):
+            for batch in original(*args):
+                sizes.append(len(batch))
+                yield batch
+
+        with patch.object(office, "read_cells", batches), \
+                patch.object(office, "read_office_zip", wraps=office.read_office_zip) as opened:
+            book = str(FIXTURES / "office.xlsx")
+            wide = dict(sheet="Data", range="A1:CZ2")
+            selected = [wide, dict(sheet="Hidden", range="A1:F10"), dict(sheet="Data", range="C1:D1")]
+            result = self.result("xlsx-read-ranges", book, ranges=selected)
+            self.assertEqual(sizes, [100, 100, 8, 60])
+            self.assertEqual(opened.call_count, 1)
+            whole, hidden, overlap = result["ranges"]
+            self.assertEqual(whole, self.result("xlsx-read-range", book, **wide))
+            self.assertEqual(overlap, self.result("xlsx-read-range", book, **selected[-1]))
+            self.assertEqual([cell["address"] for cell in whole["cells"]],
+                             [f"{office.get_column_letter(col)}{row}" for row in (1, 2) for col in range(1, 105)])
+            self.assertEqual(len(hidden["cells"]), 60)
+            self.assertEqual(next(c for c in whole["cells"] if c["address"] == "C1")["cached_value"], 42)
+            for count in (2, 3):
+                ranges = [dict(sheet=sheet, range=ref) for sheet, ref in
+                          [("Data", "A1:F10"), ("Hidden", "A1:F10"), ("Data", "A11:F20")][:count]]
+                checked = self.invoke("document_readback", files=[dict(path=book, ranges=ranges)])
+                self.assertEqual(checked["failed"], 0)
+                found = checked["results"][0]["data"]["ranges"]
+                self.assertEqual(found, [self.result("xlsx-read-range", book, **item) for item in ranges])
+                self.assertEqual(sum(len(r["cells"]) for r in found), 60 * count)
+
+    def test_array_anchors_and_editability_span_batches(self):
+        from openpyxl import Workbook
+        from openpyxl.worksheet.formula import ArrayFormula
+        from work import office
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "large.xlsx"
+            book = Workbook()
+            sheet = book.active
+            end = office.MAX_XLSX_CELLS + 1
+            sheet["A1"] = ArrayFormula(ref=f"A1:A{end}", text=f"=B1:B{end}*2")
+            book.save(path)
+            book.close()
+            selection = self.result("xlsx-read-range", path, sheet=sheet.title, range=f"A1:A{end}")
+            last = selection["cells"][-1]
+            self.assertEqual(last["address"], f"A{end}")
+            self.assertFalse(last["editable"])
+            self.assertEqual(last, self.result("xlsx-read-range", path, sheet=sheet.title, range=f"A{end}")["cells"][0])
+            full = self.result("xlsx-read-range", path, sheet=sheet.title, range=f"A1:A{office.MAX_XLSX_REQUEST_CELLS}")
+            self.assertEqual(len(full["cells"]), office.MAX_XLSX_REQUEST_CELLS)
+
     def test_batch_ranges_enforce_a_shared_budget_and_identify_invalid_sheet(self):
         first = dict(sheet="Data", range="A1:J10")
         extra = dict(sheet="Hidden", range="A1")
-        for selections in [[], [extra] * 11, [first, extra]]:
+        for selections in [[], [extra] * 11, [dict(sheet="Data", range="A1:XFD1")]]:
             with self.assertRaises(ValueError):
                 self.result("xlsx-read-ranges", "office.xlsx", ranges=selections)
         with self.assertRaisesRegex(ValueError, "2.*Missing"):
@@ -155,9 +325,9 @@ class OfficeEntryTests(unittest.TestCase):
                 self.assertIn(repr(name), str(missing.exception))
             with self.assertRaises(ValueError) as large:
                 self.result("xlsx-read-ranges", "office.xlsx",
-                            ranges=[dict(sheet="Data", range=ref) for ref in ["A1:F8", "A9:F16", "A17:F24"]])
-            self.assertIn("144", str(large.exception))
-            self.assertIn(str(office.MAX_XLSX_CELLS), str(large.exception))
+                            ranges=[dict(sheet="Data", range=ref) for ref in ["A1:J50", "A51:J100", "A101"]])
+            self.assertIn("1001", str(large.exception))
+            self.assertIn(str(office.MAX_XLSX_REQUEST_CELLS), str(large.exception))
             read.assert_not_called()
 
     def test_xlsx_range_contains_values_formulas_and_caches(self) -> None:
@@ -363,6 +533,42 @@ class OfficeEntryTests(unittest.TestCase):
             self.assertEqual(first["notes"]["text"] + second["notes"]["text"], expected)
             self.assertIsNone(second["notes"]["next_text_offset"])
 
+
+    def test_workspace_intermediate_is_unique_and_cleanup_requires_success_and_receipt(self):
+        from work.write_pdf_xlsx import pdf_compose
+        from work.pdf_forms import pdf_fill_form
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            context = dict(workspace=str(root))
+            original = FIXTURES / "office.pdf"
+            args = dict(sources=[dict(path=str(original))], intermediate=True)
+            final = root / "final.pdf"
+            for bad in [dict(args, output_path=str(final)), dict(args, intermediate=False)]:
+                with self.assertRaises(ValueError):
+                    pdf_compose(bad, context)
+            self.assertEqual(list(root.iterdir()), [])
+            first, other = (pdf_compose(args, context) for _ in range(2))
+            path, second = Path(first["output_path"]), Path(other["output_path"])
+            self.assertEqual(path.parent, root)
+            self.assertNotEqual(path, second)
+            self.assertFalse(final.exists())
+            host = dict(context, host=dict(stage_identity=first["stage_identity"]))
+            fill = dict(path=str(path), fields=[dict(name="Department", value="Sales")], output_path=str(final))
+            with self.assertRaises(FileExistsError):
+                pdf_fill_form(dict(fill, output_path=str(second)), host)
+            self.assertTrue(path.exists())
+            pdf_fill_form(dict(fill, output_path=str(root / "unowned.pdf")), context)
+            self.assertTrue(path.exists())
+            self.assertTrue(pdf_fill_form(fill, host)["intermediate_removed"])
+            self.assertFalse(path.exists())
+            self.assertTrue(second.exists())
+            self.assertEqual(self.result("pdf-inspect", final, include_values=True)["fields"][0]["value"], "Sales")
+            host["host"]["stage_identity"] = other["stage_identity"]
+            second.write_bytes(second.read_bytes() + b"\n")
+            result = pdf_fill_form(dict(fill, path=str(second), output_path=str(root / "copy.pdf")), host)
+            self.assertFalse(result["intermediate_removed"])
+            self.assertTrue(second.exists())
 
     def test_pdf_compose_copies_pages_in_requested_order(self) -> None:
         """Write a merged PDF, then read the generated pages and check the originals.
@@ -1015,6 +1221,35 @@ class OfficeEntryTests(unittest.TestCase):
             one = merge("one.pdf", dict(path=first["output_path"], start_page=2))
             self.assertEqual(len(one["field_map"]), 1)
             self.assertEqual(one["field_map"][0]["from"], one["field_map"][0]["to"])
+
+    def test_recalculation_reports_the_host_step_only_after_a_successful_save(self):
+        from work.office_render import xlsx_recalculate
+
+        with TemporaryDirectory() as tmp:
+            source = FIXTURES / "office.xlsx"
+            output = Path(tmp) / "saved.xlsx"
+            args = dict(path=str(source), output_path=str(output))
+            with self.assertRaises(ValueError):
+                xlsx_recalculate(args, {})
+            self.assertFalse(output.exists())
+            info = xlsx_recalculate(args, dict(host=dict(file=str(source), format="xlsx", missingFonts=[])))
+            self.assertEqual(info["recalculated_by"], "document_recalculate")
+            self.assertTrue(info["verification_hint"])
+            self.assertEqual(output.read_bytes(), source.read_bytes())
+
+    def test_readback_measures_native_word_tables_without_including_nested_cells(self):
+        from work.office_documents import table_dimensions
+        with TemporaryDirectory() as folder:
+            path = str(Path(folder) / "table.docx")
+            self.invoke("docx_append_paragraphs", output_path=path, tables=[
+                {"rows": [["Label", "ID"], ["First", "1"], ["Second", "2"]]}])
+            saved = self.invoke("document_readback", files=[{"path": path}])
+            table = next(b for b in saved["results"][0]["data"]["blocks"] if b["kind"] == "table")
+            self.assertEqual((table["row_count"], table["grid_columns"], table["cells_per_row"]), (3, 2, 2))
+        nested = ElementTree.fromstring("<tbl><tr><tc><tbl><tr><tc/></tr></tbl></tc><tc/></tr></tbl>")
+        self.assertEqual(table_dimensions(nested, ""), dict(row_count=1, grid_columns=None, cells_per_row=2))
+        nested.append(ElementTree.fromstring("<tr><tc/></tr>"))
+        self.assertIsNone(table_dimensions(nested, "")["cells_per_row"])
 
     def test_word_native_tables_position_edit_and_failure(self):
         with TemporaryDirectory() as folder:

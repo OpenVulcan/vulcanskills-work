@@ -159,6 +159,19 @@ def word_block_text(block: Element, word: str) -> str:
     )
 
 
+def table_dimensions(table: Element, word: str) -> dict:
+    # Grid width and physical cell count differ with merged cells. Ignore nested tables.
+    # 合并单元格会让网格列数与每行实际单元格数不同。只统计当前表格。
+    rows = table.findall(word + "tr")
+    grid = table.find(word + "tblGrid")
+    widths = {len(row.findall(word + "tc")) for row in rows}
+    return {
+        "row_count": len(rows),
+        "grid_columns": len(grid.findall(word + "gridCol")) if grid is not None else None,
+        "cells_per_row": next(iter(widths)) if len(widths) == 1 else None,
+    }
+
+
 def docx_read_blocks(args: dict, _context: dict) -> dict:
     """Return main-body blocks with their positions, styles, and comment references.
     返回正文块与各自的位置、样式和批注引用。
@@ -203,6 +216,8 @@ def docx_read_blocks(args: dict, _context: dict) -> dict:
                 "style_id": style.get(word + "val") if style is not None else None,
                 "outline_level": int(outline.attrib[word + "val"]) if outline is not None else None,
             })
+        else:
+            item.update(table_dimensions(block, word))
         output.append(item)
     return {"block_count": len(blocks), "next_block": next_block, "blocks": output}
 

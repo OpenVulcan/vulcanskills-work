@@ -30,7 +30,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "Use only sheets confirmed in this workbook. Select tight ranges, 100 cells combined including blanks. Each range includes every cell inside it."
+      "description": "Use confirmed sheets in this workbook. Request all needed ranges together. Automatically batched, up to 1,000 cells per workbook including blanks and overlaps."
     }
   },
   "required": [

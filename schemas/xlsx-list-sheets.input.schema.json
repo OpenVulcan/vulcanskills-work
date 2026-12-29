@@ -6,6 +6,14 @@
       "minLength": 1,
       "description": "Absolute input path."
     },
+    "paths": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true,
+      "description": "Absolute XLSX paths to map in order. Follow any next_sheet with a single path and start_sheet."
+    },
     "start_sheet": {
       "type": "integer",
       "minimum": 1,
@@ -17,8 +25,9 @@
       "description": "Defaults to maximum."
     }
   },
-  "required": [
-    "path"
+  "oneOf": [
+    { "required": ["path"], "not": { "required": ["paths"] } },
+    { "required": ["paths"], "maxProperties": 1 }
   ],
   "additionalProperties": false
 }

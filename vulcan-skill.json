@@ -1,6 +1,6 @@
 {
   "id": "openvulcan.work",
-  "version": "0.1.2",
+  "version": "0.1.7",
   "protocol": ">=1.1.0 <2.0.0",
   "name": "Vulcan Work",
   "description": "Start here for script-free PDF forms, Excel formulas and recalculation, Word tables, PowerPoint and PDF conversion. Structured reads work without images. Activates bundled office when available.",
@@ -20,7 +20,7 @@
   "tools": [
     {
       "id": "document_convert",
-      "description": "Convert via Office with path, format and output_path. Check warnings and missing_fonts.",
+      "description": "Convert using path, format and the final output_path. Check missing_fonts. Use document_readback for multiple deliverables.",
       "runtime": "python",
       "entry": "python/work/office_render.py",
       "export": "document_convert",
@@ -35,6 +35,15 @@
       "export": "document_inspect",
       "invocation": "implicit",
       "inputSchema": "schemas/document-inspect.input.schema.json"
+    },
+    {
+      "id": "document_readback",
+      "description": "Final check for multiple deliverables. Include only unchecked files. Replaces separate XLSX, DOCX and PDF reads. Returns saved cells, native table dimensions, form fields or page text.",
+      "runtime": "python",
+      "entry": "python/work/readback.py",
+      "export": "document_readback",
+      "invocation": "implicit",
+      "inputSchema": "schemas/document-readback.input.schema.json"
     },
     {
       "id": "document_recalculate",
@@ -56,7 +65,7 @@
     },
     {
       "id": "docx_append_paragraphs",
-      "description": "Create DOCX or append to a copy. Supply paragraphs, tables or both.",
+      "description": "Write paragraphs and tables together. Keep original names unless translation is requested. Include the saved DOCX in the final readback.",
       "runtime": "python",
       "entry": "python/work/write_documents.py",
       "export": "docx_append_paragraphs",
@@ -83,7 +92,7 @@
     },
     {
       "id": "docx_read_blocks",
-      "description": "Read main-body Word paragraphs and tables in document order, with paragraph style IDs and comment references.",
+      "description": "Read body blocks in order with paragraph styles, comment references and native table row_count, grid_columns and cells_per_row.",
       "runtime": "python",
       "entry": "python/work/office_documents.py",
       "export": "docx_read_blocks",
@@ -101,7 +110,7 @@
     },
     {
       "id": "pdf_compose",
-      "description": "Merge pages or forms in order. Set include_values=true to get names and values in field_map (output only).",
+      "description": "Merge directly in source order. Set include_values=true to see field_map names and values without pre-reading each form. Before pdf_fill_form use intermediate=true instead of output_path.",
       "runtime": "python",
       "entry": "python/work/write_pdf_xlsx.py",
       "export": "pdf_compose",
@@ -110,7 +119,7 @@
     },
     {
       "id": "pdf_extract_text",
-      "description": "Read the text layer of 1–10 PDF pages. Form values require pdf_inspect.",
+      "description": "Single PDF text layer, 1–10 pages. Form values are separate. For multiple deliverables use document_readback instead.",
       "runtime": "python",
       "entry": "python/work/office.py",
       "export": "pdf_extract_text",
@@ -119,7 +128,7 @@
     },
     {
       "id": "pdf_fill_form",
-      "description": "Write values to declared AcroForm fields in a new PDF copy.",
+      "description": "Write values to declared AcroForm fields in a new PDF copy. Write to the final path when filling is the last edit.",
       "runtime": "python",
       "entry": "python/work/pdf_forms.py",
       "export": "pdf_fill_form",
@@ -128,7 +137,7 @@
     },
     {
       "id": "pdf_inspect",
-      "description": "Read or verify form fields. Set include_values=true for values. Use pdf_extract_text for page text.",
+      "description": "Single PDF form fields (include_values=true for values). For multiple deliverables use document_readback instead.",
       "runtime": "python",
       "entry": "python/work/office.py",
       "export": "pdf_inspect",
@@ -209,7 +218,7 @@
     },
     {
       "id": "xlsx_edit",
-      "description": "Edit one batch per sheet or omit path to create. Recalculate formula caches afterwards.",
+      "description": "Edit one batch per sheet or omit path to create. Before xlsx_recalculate use intermediate=true instead of output_path.",
       "runtime": "python",
       "entry": "python/work/write_pdf_xlsx.py",
       "export": "xlsx_edit",
@@ -218,7 +227,7 @@
     },
     {
       "id": "xlsx_list_sheets",
-      "description": "List worksheets, including hidden worksheets, in a local XLSX workbook.",
+      "description": "Start here for multiple workbooks. Map sheet names and visibility to each file in one call with paths. Use path for one file or pagination.",
       "runtime": "python",
       "entry": "python/work/office.py",
       "export": "xlsx_list_sheets",
@@ -236,7 +245,7 @@
     },
     {
       "id": "xlsx_read_ranges",
-      "description": "Read up to 10 ranges in ONE workbook (100 cells total). Confirm sheet names per file. Returns formulas, caches, editable, anchor and ref.",
+      "description": "Read confirmed sheets in one workbook. For multiple files first map names with xlsx_list_sheets(paths). Request all checks per file together. Large selections are batched automatically. Returns formulas, caches, editable, anchor and ref.",
       "runtime": "python",
       "entry": "python/work/office.py",
       "export": "xlsx_read_ranges",
@@ -245,7 +254,7 @@
     },
     {
       "id": "xlsx_recalculate",
-      "description": "Recalculate to XLSX. Verify cached values and formula_changes.",
+      "description": "Recalculate with DSH directly to the final output_path. Check caches in document_readback for multi-file tasks. Unchanged inputs can yield unchanged results.",
       "runtime": "python",
       "entry": "python/work/office_render.py",
       "export": "xlsx_recalculate",

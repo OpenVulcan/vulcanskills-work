@@ -27,6 +27,8 @@ MAX_PDF_PAGES = 10
 # 同时限制单元格数量和每个单元格保留的文本量。
 MAX_XLSX_CELLS = 100
 MAX_XLSX_RANGES = 10
+MAX_XLSX_REQUEST_CELLS = MAX_XLSX_CELLS * MAX_XLSX_RANGES
+MAX_XLSX_WORKBOOKS = 10
 # Limit the text retained for an individual cell value or formula.
 # 限制单个单元格值或公式保留的文本量。
 MAX_XLSX_CELL_CHARS = 160
@@ -125,23 +127,39 @@ def pdf_extract_text(args: dict, _context: dict) -> dict:
     return {"page_count": page_count, **notices, "pages": pages}
 
 
-def xlsx_list_sheets(args: dict, _context: dict) -> dict:
+def list_sheets(path: str, start: int, limit: int) -> dict:
     """Return worksheet names and visibility without loading worksheet cell data.
     返回工作表名称与可见性，无需加载工作表中的单元格数据。
     """
-    with closing(load_workbook(BytesIO(read_office_zip(args["path"], ".xlsx")), read_only=True, keep_links=False)) as workbook:
+    with closing(load_workbook(BytesIO(read_office_zip(path, ".xlsx")), read_only=True, keep_links=False)) as workbook:
         # Worksheets exclude chart-only sheets, which have no cell ranges.
         # 工作表列表排除没有单元格范围的图表工作表。
         worksheets = workbook.worksheets
-        selected, next_sheet = select_items(
-            worksheets, args.get("start_sheet", 1), args.get("limit", MAX_LIST_ITEMS), MAX_LIST_ITEMS,
-        )
+        selected, next_sheet = select_items(worksheets, start, limit, MAX_LIST_ITEMS)
         return {
             "sheet_count": len(worksheets),
             "sheets": [{"name": sheet.title, "visibility": sheet.sheet_state} for sheet in selected],
             "sheets_truncated": next_sheet is not None,
             "next_sheet": next_sheet,
         }
+
+
+def xlsx_list_sheets(args: dict, _context: dict) -> dict:
+    if "paths" not in args:
+        return list_sheets(args["path"], args.get("start_sheet", 1), args.get("limit", MAX_LIST_ITEMS))
+    paths = args["paths"]
+    if len(args) != 1 or not isinstance(paths, list) or not 1 <= len(paths) <= MAX_XLSX_WORKBOOKS or (
+        not all(isinstance(path, str) and path for path in paths) or len(set(paths)) != len(paths)
+    ):
+        raise ValueError(f"Use paths alone with up to {MAX_XLSX_WORKBOOKS} distinct workbook paths.")
+    # Bound the whole response and finish one workbook before opening the next.
+    # 限制整批返回量，每份工作簿读完关闭后再打开下一份。
+    limit = MAX_LIST_ITEMS // len(paths)
+    workbooks = []
+    for index, path in enumerate(paths, 1):
+        with operation(f"Workbook {index}"):
+            workbooks.append({"path": path, **list_sheets(path, 1, limit)})
+    return {"workbooks": workbooks}
 
 
 def cell_value(value: object, offset: int) -> tuple[object, int | None]:
@@ -217,6 +235,8 @@ def read_cells(formulas, cached, sheet_name, bounds, offset):
     empty_row = (None,) * (last_col - first_col + 1)
     # Pad to the requested rectangle so an empty selection has the same shape as a populated one.
     # 补全到请求的矩形范围，使空范围和有数据的范围具有相同形状。
+    # Flush bounded batches without restarting the worksheet XML reader at each boundary.
+    # 分批返回，跨批次继续使用原工作表 XML 流，避免从头扫描。
     cells = []
     for row in range(first_row, last_row + 1):
         # Both readers share the same snapshot and use the same row and column limits.
@@ -224,7 +244,11 @@ def read_cells(formulas, cached, sheet_name, bounds, offset):
         formula_row, cache_row = next(row_pairs, (empty_row, empty_row))
         for column, (cell, cached_cell) in enumerate(zip(formula_row, cache_row, strict=True), first_col):
             cells.append(serialize_cell(cell, cached_cell, f"{get_column_letter(column)}{row}", offset))
-    return cells
+            if len(cells) == MAX_XLSX_CELLS:
+                yield cells
+                cells = []
+    if cells:
+        yield cells
 
 
 def read_ranges(path, ranges):
@@ -241,9 +265,9 @@ def read_ranges(path, ranges):
                 raise ValueError("Cell range must be ascending and inside the Excel grid.")
             count = (right - left + 1) * (bottom - top + 1)
             total += count
-            if total > MAX_XLSX_CELLS:
+            if total > MAX_XLSX_REQUEST_CELLS:
                 raise ValueError(
-                    f"Selections through this range cover {total} cells (limit {MAX_XLSX_CELLS} total). "
+                    f"Selections through this range cover {total} cells (limit {MAX_XLSX_REQUEST_CELLS} per workbook). "
                     "Use smaller, non-overlapping ranges without blank padding.")
             plan.append((item["sheet"], ref, bounds, single_item_offset(item.get("text_offset", 0), count)))
 
@@ -262,14 +286,24 @@ def read_ranges(path, ranges):
                 available = ", ".join(repr(name) for name in sheets[:MAX_XLSX_RANGES])
                 more = " For the remaining sheets use xlsx_list_sheets." if len(sheets) > MAX_XLSX_RANGES else ""
                 raise ValueError(f"Range {index}: Unknown worksheet: {sheet!r}. "
-                                 f"Sheets in this workbook: {available}.{more}")
+                                 f"Sheets in this workbook: {available}.{more} "
+                                 "Map other files separately with xlsx_list_sheets(paths).")
         for index, (sheet, ref, bounds, offset) in enumerate(plan, 1):
             with operation(f"Range {index}"):
-                cells = read_cells(formulas, cached, sheet, bounds, offset)
+                # Reuse covered cells only within this file snapshot. Keep each requested rectangle in order.
+                # 仅在本次文件快照内复用已覆盖的单元格，按原顺序返回每个选区。
+                covered = by_sheet.setdefault(sheet, {})
+                left, top, right, bottom = bounds
+                keys = [(f"{get_column_letter(col)}{row}", offset)
+                        for row in range(top, bottom + 1) for col in range(left, right + 1)]
+                if not all(key in covered for key in keys):
+                    for batch in read_cells(formulas, cached, sheet, bounds, offset):
+                        for cell in batch:
+                            covered.setdefault((cell["address"], offset), cell)
+                cells = [covered[key] for key in keys]
                 results.append({"sheet": sheet, "range": ref, "cells": cells})
-                by_sheet.setdefault(sheet, []).extend(cells)
-    for sheet, cells in by_sheet.items():
-        annotate_cells(content, sheet, cells)
+    for sheet, covered in by_sheet.items():
+        annotate_cells(content, sheet, covered.values())
     return results
 
 
