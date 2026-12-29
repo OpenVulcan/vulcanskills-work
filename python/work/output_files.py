@@ -33,7 +33,7 @@ def file_identity(path: Path) -> str:
         raise ValueError("Invalid intermediate file.")
     with path.open("rb") as stream:
         digest = file_digest(stream, "sha256").hexdigest()
-    return f"{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}:{digest}"
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{digest}:{info.st_ctime_ns}"
 
 
 def stage_receipt(args: dict, result: dict, next_action: str) -> dict:
@@ -45,22 +45,59 @@ def stage_receipt(args: dict, result: dict, next_action: str) -> dict:
                          "Work removes the unchanged intermediate after success."}
 
 
-def finish_stage(args: dict, context: dict) -> dict:
+def finish_stage(args: dict, context: dict, *, preserve_formulas: bool = False) -> dict:
     # Only the host can return this agent's receipt. Never discover scratch files by scanning.
     # 只接收宿主为本会话回传的凭据，不通过扫描或文件名猜测待清理文件。
     identity = (context.get("host") or {}).get("stage_identity")
     if not identity:
         return {}
     path = Path(args["path"])
-    try:
-        if (path.parent == Path(context["workspace"]) and path.name.startswith(".vulcan-work-")
-                and file_identity(path) == identity):
-            path.unlink()
-            return {"intermediate_removed": True}
-    except (OSError, ValueError):
-        pass
-    return {"intermediate_removed": False,
+    kept = {"intermediate_removed": False,
             "cleanup_warning": "Final file saved. The intermediate was changed, missing or unavailable for cleanup."}
+    if path.parent != Path(context["workspace"]) or not path.name.startswith(".vulcan-work-"):
+        return kept
+    try:
+        if file_identity(path) != identity:
+            return kept
+        if preserve_formulas:
+            return {"intermediate_removed": False, "recovery_path": str(path),
+                    "cleanup_warning": "Grouped formulas changed. Keep this edited workbook for recovery or retry."}
+        # Windows must inherit DSH's workspace ACL for the restricted worker token.
+        # Windows 需继承 DSH 工作区的访问控制，受限进程才能在目录内操作。
+        folder = path.parent / f".vulcan-work-{uuid4().hex}"
+        folder.mkdir(mode=0o777 if name == "nt" else 0o700)
+    except (OSError, ValueError):
+        return kept
+
+    # Claim the directory entry first. POSIX rename changes ctime, so compare the other
+    # identity fields again under the private name. Never overwrite a concurrent save.
+    # 先隔离目录项。POSIX 重命名会改变 ctime，隔离后复核其余字段，恢复时也不能覆盖并发保存。
+    claimed = folder / path.name
+    try:
+        try:
+            rename(path, claimed)
+        except OSError:
+            return kept
+        try:
+            if file_identity(claimed).rsplit(":", 1)[0] == identity.rsplit(":", 1)[0]:
+                claimed.unlink()
+                return {"intermediate_removed": True}
+        except (OSError, ValueError):
+            pass
+        try:
+            if name == "nt":
+                rename(claimed, path)
+            else:
+                link(claimed, path, follow_symlinks=False)
+                claimed.unlink()
+        except OSError:
+            return {**kept, "recovery_path": str(claimed)}
+        return {**kept, "recovery_path": str(path)}
+    finally:
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
 
 
 def new_destination(raw_path: str, extension: str) -> Path:

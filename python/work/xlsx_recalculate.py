@@ -90,5 +90,6 @@ def save_recalculated(source_path, output_path, content):
         changes.sort(key=lambda item: item["status"] == "restored")
         saved.update(formula_changes=changes[:20], formula_change_count=len(changes))
         if any(change["status"] == "structure_changed" for change in changes):
+            saved["formula_structure_changed"] = True
             saved["warnings"] = ["Grouped formulas changed. Use the original workbook for further edits."]
     return saved

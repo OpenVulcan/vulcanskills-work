@@ -41,7 +41,7 @@ def save_conversion(args: dict, context: dict) -> dict:
         data = read_office_zip(host["file"], extension)
     if extension == ".xlsx" and Path(args["path"]).suffix.lower() == ".xlsx":
         result = save_recalculated(args["path"], args["output_path"], data)
-        result.update(finish_stage(args, context))
+        result.update(finish_stage(args, context, preserve_formulas=result.get("formula_structure_changed", False)))
     else:
         result = write_new_file(args["output_path"], extension, lambda stream: stream.write(data))
     return {**result, **details, "format": host["format"], "page_count": host.get("pageCount"),

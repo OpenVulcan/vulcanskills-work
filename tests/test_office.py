@@ -570,6 +570,71 @@ class OfficeEntryTests(unittest.TestCase):
             self.assertFalse(result["intermediate_removed"])
             self.assertTrue(second.exists())
 
+    def test_cleanup_cannot_delete_a_concurrent_replacement(self):
+        from unittest.mock import patch
+        from work import output_files
+        for collision in (False, True):
+            with self.subTest(collision=collision), TemporaryDirectory() as tmp:
+                path = Path(tmp) / ".vulcan-work-stage.pdf"
+                path.write_bytes(b"original")
+                identify = output_files.file_identity
+                context = dict(workspace=tmp, host=dict(stage_identity=identify(path)))
+
+                def replace_after_check(file):
+                    snapshot = identify(file)
+                    if file == path:
+                        replacement = path.with_name("new.pdf")
+                        replacement.write_bytes(b"replacement")
+                        replacement.replace(path)
+                    elif collision:
+                        path.write_bytes(b"third")
+                    return snapshot
+
+                with patch.object(output_files, "file_identity", side_effect=replace_after_check):
+                    result = output_files.finish_stage(dict(path=str(path)), context)
+                self.assertFalse(result["intermediate_removed"])
+                self.assertEqual(Path(result["recovery_path"]).read_bytes(), b"replacement")
+                self.assertEqual(path.read_bytes(), b"third" if collision else b"replacement")
+                if not collision:
+                    self.assertEqual(list(Path(tmp).iterdir()), [path])
+
+    def test_recalculation_preserves_edited_intermediate_when_array_is_flattened(self):
+        from openpyxl import Workbook, load_workbook
+        from openpyxl.worksheet.formula import ArrayFormula
+        from work.write_pdf_xlsx import xlsx_edit
+        from work.office_render import xlsx_recalculate
+        with TemporaryDirectory() as tmp:
+            source, converted, final = (Path(tmp) / f"{part}.xlsx" for part in ("source", "converted", "final"))
+            book = Workbook()
+            sheet = book.active
+            sheet["A1"], sheet["A2"] = 1, 2
+            sheet["B1"] = ArrayFormula(ref="B1:B2", text="=A1:A2*10")
+            book.save(source)
+            book.close()
+            edited = xlsx_edit(dict(path=str(source), intermediate=True, sheets=[
+                dict(sheet=sheet.title, cells=[dict(address="A2", value=4)])]), dict(workspace=tmp))
+            path = Path(edited["output_path"])
+            original = path.read_bytes()
+            book = load_workbook(path)
+            book.active["B1"], book.active["B2"] = 10, 40
+            book.save(converted)
+            book.close()
+            host = dict(file=str(converted), format="xlsx", missingFonts=[])
+            args = dict(path=str(path), output_path=str(final))
+            context = dict(workspace=tmp, host=dict(host, stage_identity=edited["stage_identity"]))
+            saved = xlsx_recalculate(args, context)
+            self.assertFalse(saved["intermediate_removed"])
+            self.assertEqual(saved["recovery_path"], str(path))
+            self.assertEqual(path.read_bytes(), original)
+            self.assertTrue(final.is_file())
+            ordinary = xlsx_recalculate(dict(path=str(source), output_path=str(Path(tmp) / "other.xlsx")),
+                                        dict(workspace=tmp, host=host))
+            self.assertNotIn("recovery_path", ordinary)
+            context["host"]["file"] = str(path)
+            retry = xlsx_recalculate(dict(args, output_path=str(Path(tmp) / "retry.xlsx")), context)
+            self.assertTrue(retry["intermediate_removed"])
+            self.assertFalse(path.exists())
+
     def test_pdf_compose_copies_pages_in_requested_order(self) -> None:
         """Write a merged PDF, then read the generated pages and check the originals.
         写入合并 PDF，再读回生成的页面并核对源文件。
