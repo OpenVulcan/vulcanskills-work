@@ -82,5 +82,5 @@ def pdf_fill_form(args: dict, context: dict) -> dict:
 
         result = write_new_file(args["output_path"], ".pdf", generate)
     return {**result, **finish_stage(args, context), "fields_written": len(values),
-            "verification_hint": "For multiple deliverables defer pdf_inspect to the final document_readback "
-                                 "with include_values=true. Page text does not verify form fields."}
+            "verification_hint": "In the final document_readback use path and include_values=true alone for fields. "
+                                 "Check value and read_only. Add page bounds only for a separate body text check."}

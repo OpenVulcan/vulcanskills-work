@@ -114,6 +114,70 @@ class OfficeEntryTests(unittest.TestCase):
             fields = self.invoke("document_readback", files=[dict(files[2], include_values=True)])
             self.assertIn("value", fields["results"][0]["data"]["fields"][0])
 
+    def test_readback_combines_document_fields_and_selected_pages_from_one_snapshot(self):
+        from unittest.mock import patch
+        from work import office
+
+        with TemporaryDirectory() as tmp:
+            paths = []
+            for department in ("Finance", "Human Resources", "Marketing"):
+                path = str(Path(tmp) / (department + ".pdf"))
+                self.result("pdf_fill_form", "office.pdf", output_path=path,
+                            fields=[{"name": "Department", "value": department}])
+                paths.append({"path": path})
+            merged = str(Path(tmp) / "departments.pdf")
+            self.invoke("pdf_compose", sources=paths, output_path=merged)
+            fields = self.invoke("pdf_inspect", path=merged, include_values=True)
+            for start in (1, 2):
+                selection = dict(path=merged, start_page=start, end_page=3)
+                text = self.invoke("pdf_extract_text", **selection)
+                with patch.object(office, "open_pdf", wraps=office.open_pdf) as opened:
+                    batch = self.invoke("document_readback", files=[
+                        dict(selection, include_values=True), {"path": str(FIXTURES / "office.docx")}])
+                    self.assertEqual(batch["failed"], 0, batch["results"][0].get("error"))
+                    opened.assert_called_once_with(merged)
+                data = batch["results"][0]["data"]
+                self.assertEqual(data, {**fields, **text})
+                self.assertEqual({item["value"] for item in data["fields"]},
+                                 {"Finance", "Human Resources", "Marketing"})
+                self.assertTrue(all(not item["read_only"] for item in data["fields"]))
+                self.assertEqual([page["page"] for page in data["pages"]], list(range(start, 4)))
+
+    def test_readback_limits_pdf_work_to_requested_evidence(self):
+        from unittest.mock import patch
+
+        path = str(FIXTURES / "office.pdf")
+        pages = dict(path=path, start_page=1, end_page=1)
+        with patch("work.office.pdf_page_text", side_effect=AssertionError("Unexpected text extraction")):
+            check = self.invoke("document_readback", files=[dict(path=path, include_values=True)])
+            fields = check["results"][0]["data"]
+            self.assertIn("value", fields["fields"][0])
+            self.assertNotIn("pages", fields)
+        with patch("work.office.pdf_fields", side_effect=AssertionError("Unexpected form inspection")):
+            check = self.invoke("document_readback", files=[pages])
+            text = check["results"][0]["data"]
+            self.assertNotIn("fields", text)
+        with patch("work.office.form_value", side_effect=AssertionError("Unexpected value disclosure")):
+            check = self.invoke("document_readback", files=[dict(pages, include_values=False)])
+            data = check["results"][0]["data"]
+            self.assertEqual(data["pages"], text["pages"])
+            self.assertEqual(data["field_names"], fields["field_names"])
+            self.assertNotIn("value", data["fields"][0])
+
+    def test_readback_invalid_pdf_options_fail_only_their_item(self):
+        from work.office import MAX_PDF_PAGES
+
+        form = dict(path=str(FIXTURES / "office.pdf"), include_values=True)
+        doc = dict(path=str(FIXTURES / "office.docx"))
+        for options in (dict(start_page=1), dict(end_page=1), dict(start_page=2, end_page=1),
+                        dict(start_page=1, end_page=MAX_PDF_PAGES + 1), dict(start_page=1, end_page=2),
+                        dict(start_page=1, end_page=1, ranges=[]), dict(include_values="false")):
+            with self.subTest(options=options):
+                batch = self.invoke("document_readback", files=[dict(form, **options), doc])
+                self.assertEqual(batch["failed"], 1)
+                self.assertIn("error", batch["results"][0])
+                self.assertIn("blocks", batch["results"][1]["data"])
+
     def test_readback_keeps_independent_results_and_refreshes_changed_files(self):
         with TemporaryDirectory() as tmp:
             page = Path(tmp) / "page.pdf"
@@ -134,6 +198,72 @@ class OfficeEntryTests(unittest.TestCase):
             refreshed = self.invoke("document_readback", files=[item])
             self.assertIn("After", refreshed["results"][0]["data"]["pages"][0]["text"])
 
+    def test_readback_isolates_malformed_workbook_xml(self):
+        with TemporaryDirectory() as tmp:
+            broken = Path(tmp) / "broken.xlsx"
+            good = FIXTURES / "office.xlsx"
+            with ZipFile(good) as original, ZipFile(broken, "w") as target:
+                for member in original.namelist():
+                    data = original.read(member)
+                    target.writestr(member, data[:-12] if member == "[Content_Types].xml" else data)
+            ranges = [dict(sheet="Data", range="C1")]
+            files = [dict(path=str(good), ranges=ranges), dict(path=str(broken), ranges=ranges),
+                     dict(path=str(FIXTURES / "office.docx"))]
+            page = self.invoke("document_readback", files=files)
+            self.assertEqual(page["failed"], 1)
+            self.assertEqual([item["path"] for item in page["results"] if "data" in item],
+                             [str(good), str(FIXTURES / "office.docx")])
+            self.assertTrue(next(item for item in page["results"] if item["path"] == str(broken))["error"])
+
+    def test_readback_paginates_by_encoded_bytes_without_losing_records(self):
+        from openpyxl import Workbook
+        from work.office import MAX_XLSX_CELL_CHARS, MAX_XLSX_REQUEST_CELLS
+        from work.readback import READBACK_PAGE_BYTES
+        with TemporaryDirectory() as tmp:
+            book = Workbook()
+            value = "审" * MAX_XLSX_CELL_CHARS
+            for _ in range(MAX_XLSX_REQUEST_CELLS):
+                book.active.append([value])
+            files = []
+            for number in range(4):
+                path = Path(tmp) / f"{number}.xlsx"
+                book.save(path)
+                files.append(dict(path=str(path), ranges=[dict(sheet=book.active.title,
+                                                              range=f"A1:A{MAX_XLSX_REQUEST_CELLS}")]))
+            book.close()
+            for invalid in [0, True, len(files) + 1]:
+                with self.assertRaises(ValueError):
+                    self.invoke("document_readback", files=files, start_file=invalid)
+            paths = []
+            start = 1
+            while True:
+                page = self.invoke("document_readback", files=files, start_file=start)
+                self.assertLessEqual(len(json.dumps(page).encode()), READBACK_PAGE_BYTES)
+                self.assertEqual(page["failed"], 0)
+                self.assertTrue(page["results"])
+                for item in page["results"]:
+                    paths.append(item["path"])
+                    cells = [cell for group in item["data"]["ranges"] for cell in group["cells"]]
+                    self.assertEqual(len(cells), MAX_XLSX_REQUEST_CELLS)
+                    self.assertTrue(all(cell["value"] == value for cell in cells))
+                if "next_file" not in page:
+                    break
+                start = page["next_file"]
+                self.assertEqual(start, len(paths) + 1)
+            self.assertGreater(start, 1)
+            self.assertEqual(paths, [item["path"] for item in files])
+
+    def test_readback_oversize_single_item_is_bounded_and_does_not_block_following_items(self):
+        from unittest.mock import patch
+        from work.readback import READBACK_PAGE_BYTES
+        files = [dict(path="large.pdf"), dict(path="small.pdf")]
+        with patch("work.readback.read_saved_file", side_effect=[{"value": "x" * READBACK_PAGE_BYTES}, {"ok": True}]):
+            page = self.invoke("document_readback", files=files)
+        self.assertEqual(page["failed"], 1)
+        self.assertTrue(page["results"][0]["error"])
+        self.assertTrue(page["results"][1]["data"]["ok"])
+        self.assertNotIn("next_file", page)
+
     def test_readback_rejects_duplicate_paths_invalid_combinations_and_oversize_batches(self):
         from unittest.mock import patch
         from work.readback import MAX_READBACK_FILES
@@ -147,7 +277,7 @@ class OfficeEntryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.invoke("document_readback", files=files)
             read.assert_not_called()
-        invalid = [dict(word, start_page=1), dict(pdf, start_page=1, end_page=1, include_values=True),
+        invalid = [dict(word, start_page=1), dict(pdf, start_page=1, include_values=True),
                    {"path": str(FIXTURES / "office.xlsx")}, {"path": str(FIXTURES / "office.pptx")}]
         response = self.invoke("document_readback", files=invalid)
         self.assertEqual(response["failed"], len(invalid))

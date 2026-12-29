@@ -5,7 +5,7 @@
       "type": "array",
       "minItems": 1,
       "maxItems": 8,
-      "description": "Distinct final paths. DOCX: path only. XLSX: ranges. PDF: include_values for fields OR start_page and end_page for text.",
+      "description": "Distinct final paths. DOCX: path only. XLSX: ranges. PDF: path for fields, paired start_page and end_page for text (1–10 pages). Combine in one item with include_values.",
       "items": {
         "type": "object",
         "properties": {
@@ -42,7 +42,7 @@
           },
           "include_values": {
             "type": "boolean",
-            "description": "PDF form values. Omit to return field metadata only."
+            "description": "PDF fields across the document. True includes values, false returns metadata only. With page bounds, omit for text only. Form checks need no page bounds."
           },
           "start_page": {
             "type": "integer",
@@ -60,6 +60,12 @@
         ],
         "additionalProperties": false
       }
+    },
+    "start_file": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8,
+      "description": "Resume at the one-based next_file returned by a large batch. Keep files unchanged."
     }
   },
   "required": [

@@ -20,7 +20,7 @@
   "tools": [
     {
       "id": "document_convert",
-      "description": "Convert using path, format and the final output_path. Check missing_fonts. Use document_readback for multiple deliverables.",
+      "description": "Convert directly from path to output_path in format. Check missing_fonts and verify the saved output. Read the source only for comparison or editing.",
       "runtime": "python",
       "entry": "python/work/office_render.py",
       "export": "document_convert",
@@ -38,7 +38,7 @@
     },
     {
       "id": "document_readback",
-      "description": "Final check for multiple deliverables. Include only unchecked files. Replaces separate XLSX, DOCX and PDF reads. Returns saved cells, native table dimensions, form fields or page text.",
+      "description": "Check saved files once. Request cells, Word blocks, PDF fields, page text or both. For form values and editability use include_values=true alone. Add page bounds only for body text.",
       "runtime": "python",
       "entry": "python/work/readback.py",
       "export": "document_readback",
@@ -119,7 +119,7 @@
     },
     {
       "id": "pdf_extract_text",
-      "description": "Single PDF text layer, 1–10 pages. Form values are separate. For multiple deliverables use document_readback instead.",
+      "description": "Read 1–10 pages of body text. Cannot verify form fields. For fields plus text or multiple files use document_readback.",
       "runtime": "python",
       "entry": "python/work/office.py",
       "export": "pdf_extract_text",
@@ -137,7 +137,7 @@
     },
     {
       "id": "pdf_inspect",
-      "description": "Single PDF form fields (include_values=true for values). For multiple deliverables use document_readback instead.",
+      "description": "Read page count and form fields. Set include_values=true for values. For fields plus text or multiple files use document_readback.",
       "runtime": "python",
       "entry": "python/work/office.py",
       "export": "pdf_inspect",

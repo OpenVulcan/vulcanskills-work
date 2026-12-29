@@ -34,8 +34,8 @@ def save_conversion(args: dict, context: dict) -> dict:
         if extension == ".pdf" and Path(args["path"]).suffix.lower() in (".docx", ".doc"):
             data, details = check_word_pdf(data)
             details["verification_hint"] = (
-                "For multiple deliverables request page text in the final document_readback only. "
-                "Supply start_page and end_page."
+                "Check titles and reading order on the saved PDF in document_readback using start_page "
+                "and end_page. Only read the source if comparison is required."
             )
     else:
         data = read_office_zip(host["file"], extension)

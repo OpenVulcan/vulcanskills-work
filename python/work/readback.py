@@ -1,16 +1,24 @@
 """Read final deliverables together without running another conversion.
 合并回读已保存的成品，不触发二次转换。
 """
+import json
 from pathlib import Path
-from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
+from openpyxl.utils.exceptions import InvalidFileException
 from pypdf.errors import PyPdfError
 
-from work.office import pdf_extract_text, pdf_inspect, xlsx_read_ranges
+from work.office import pdf_inspect, read_pdf_pages, xlsx_read_ranges
 from work.office_documents import docx_read_blocks
 
 MAX_READBACK_FILES = 8
+# Reserve headroom for the worker envelope. Count escaped JSON, including non-ASCII values.
+# 为工作进程消息封装预留空间，按转义后的 JSON 计量，包含非 ASCII 字符。
+READBACK_PAGE_BYTES = 3 * 1024 * 1024
+
+
+def encoded_size(value: dict) -> int:
+    return len(json.dumps(value, ensure_ascii=True, allow_nan=False))
 
 
 def read_saved_file(item: dict, context: dict) -> dict:
@@ -20,13 +28,14 @@ def read_saved_file(item: dict, context: dict) -> dict:
         return xlsx_read_ranges(item, context)
     if suffix == ".docx" and not options:
         return docx_read_blocks(item, context)
-    if suffix == ".pdf":
-        if options == {"start_page", "end_page"}:
-            return pdf_extract_text(item, context)
-        if options <= {"include_values"}:
+    if suffix == ".pdf" and options <= {"start_page", "end_page", "include_values"}:
+        if not options & {"start_page", "end_page"}:
             return pdf_inspect(item, context)
-    raise ValueError("Use path alone for DOCX, ranges for XLSX, and either include_values "
-                     "or start_page and end_page for PDF.")
+        if "start_page" not in item or "end_page" not in item:
+            raise ValueError("Supply both start_page and end_page for PDF text. Omit both for fields only.")
+        return read_pdf_pages(item, with_fields="include_values" in item)
+    raise ValueError("Use path alone for DOCX, ranges for XLSX, and optional include_values "
+                     "and/or a start_page and end_page pair for PDF.")
 
 
 def document_readback(args: dict, context: dict) -> dict:
@@ -36,16 +45,31 @@ def document_readback(args: dict, context: dict) -> dict:
     if len({Path(item["path"]) for item in files}) != len(files):
         raise ValueError("Use each final path once. Combine worksheet selections in its ranges array.")
 
-    # Keep successful evidence when one parser rejects its file. A read is not a correctness verdict.
-    # 单文件解析失败时保留其他文件的证据。读取成功只表示拿到内容，仍需按任务核对。
+    start = args.get("start_file", 1)
+    if type(start) is not int or not 1 <= start <= len(files):
+        raise ValueError("start_file must point to a file in this request.")
+
+    # Preserve entire file results. A parser error cannot discard other files' evidence.
+    # 以完整文件结果为分页单位，单个文件解析失败不影响其他文件。
     results = []
-    for item in files:
+    remaining = READBACK_PAGE_BYTES - 1024
+    for index, item in enumerate(files[start - 1:], start):
         try:
-            data = read_saved_file(item, context)
-        except (ValueError, OSError, BadZipFile, KeyError, ParseError, PyPdfError) as error:
-            results.append({"path": item["path"], "error": str(error) or type(error).__name__})
-        else:
-            results.append({"path": item["path"], "data": data})
-    failed = sum("error" in item for item in results)
-    return {"results": results, "failed": failed,
-            "next": "Compare returned data with requirements. Read only failed, truncated, missing or changed items again."}
+            entry = {"path": item["path"], "data": read_saved_file(item, context)}
+            size = encoded_size(entry)
+        except (ValueError, OSError, BadZipFile, KeyError, SyntaxError, PyPdfError,
+                InvalidFileException, IndexError, TypeError, OverflowError) as error:
+            entry = {"path": item["path"], "error": str(error)[:1024] or type(error).__name__}
+            size = encoded_size(entry)
+        if size > remaining and results:
+            return {"next_file": index, "next": f"Repeat with the same files and start_file={index}.",
+                    "failed": sum("error" in entry for entry in results), "results": results}
+        if size > remaining:
+            entry = {"path": item["path"][:4096], "error": "Result too large. Request a smaller selection or fewer fields."}
+            size = encoded_size(entry)
+        remaining -= size + 2
+        results.append(entry)
+    hint = "Compare returned data with requirements. Read only failed, truncated, missing or changed items again."
+    if any(item.get("include_values") is True for item in files):
+        hint += " Check PDF values and editability in fields[].value and read_only. Page text cannot verify them."
+    return {"results": results, "failed": sum("error" in entry for entry in results), "next": hint}

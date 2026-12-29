@@ -62,19 +62,23 @@ def pdf_inspect(args: dict, _context: dict) -> dict:
     """Return the PDF page count and bounded AcroForm field names from args.path.
     返回 args.path 指定 PDF 的总页数和限定数量的 AcroForm 字段名。
     """
-    # Field enumeration uses the interactive form dictionary, independent of page text.
-    # 字段枚举使用交互表单字典，与页面文本独立。
     reader = open_pdf(args["path"])
+    return {"page_count": len(reader.pages), **_pdf_field_data(reader, args)}
+
+
+def _pdf_field_data(reader: PdfReader, args: dict) -> dict:
+    # AcroForm fields belong to the whole document, even for a partial text selection.
+    # 即使仅读取部分页面的正文，表单字段仍按整份文档返回。
+    include_values = args.get("include_values", False)
+    if not isinstance(include_values, bool):
+        raise ValueError("include_values must be a boolean.")
     fields = pdf_fields(reader)
-    # Page the declared field names without exposing form values.
-    # 分页返回已声明的字段名，避免带出表单值。
     names, next_field = select_items(
         list(fields), args.get("start_field", 1), args.get("limit", MAX_LIST_ITEMS), MAX_LIST_ITEMS,
     )
     # Fields expose their editable type and accepted button or choice states.
     # 字段提供可编辑类型，以及可接受的按钮或选项状态。
     details = []
-    include_values = args.get("include_values", False)
     for name in names:
         field = fields[name]
         item = {"name": name, "type": str(field.get("/FT", "")), "read_only": bool(int(field.get("/Ff", 0)) & 1)}
@@ -84,7 +88,6 @@ def pdf_inspect(args: dict, _context: dict) -> dict:
             item["value"] = form_value(field)
         details.append(item)
     return {
-        "page_count": len(reader.pages),
         "field_count": len(fields),
         "fields": details,
         "field_names": names,
@@ -97,6 +100,10 @@ def pdf_extract_text(args: dict, _context: dict) -> dict:
     """Extract bounded text from the inclusive one-based page range in args.
     提取 args 中一基且端点包含的页码范围内的限定长度文本。
     """
+    return read_pdf_pages(args, with_fields=False)
+
+
+def read_pdf_pages(args: dict, *, with_fields: bool) -> dict:
     # Validate range size before parsing and document bounds after opening.
     # 解析前验证范围大小，打开后验证文档页数边界。
     start_page, end_page = args["start_page"], args["end_page"]
@@ -124,7 +131,10 @@ def pdf_extract_text(args: dict, _context: dict) -> dict:
             "page": page_number,
             **document_text(page_text, offset),
         })
-    return {"page_count": page_count, **notices, "pages": pages}
+    result = {"page_count": page_count, **notices, "pages": pages}
+    if with_fields:
+        result.update(_pdf_field_data(reader, args))
+    return result
 
 
 def list_sheets(path: str, start: int, limit: int) -> dict:
