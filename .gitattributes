@@ -1,0 +1,6 @@
+# Preserve document offsets and the upstream license as supplied.
+tests/fixtures/*.pdf binary
+tests/fixtures/*.docx binary
+tests/fixtures/*.xlsx binary
+tests/fixtures/*.pptx binary
+licenses/defusedxml-LICENSE.txt -text

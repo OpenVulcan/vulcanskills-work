@@ -1,0 +1,256 @@
+{
+  "id": "openvulcan.work",
+  "version": "0.1.1",
+  "protocol": ">=1.1.0 <2.0.0",
+  "name": "Vulcan Work",
+  "description": "Inspect, batch edit and verify Word, Excel, PowerPoint and PDF files in DSH. Save new copies, rendered pages and recalculated workbooks through native Office.",
+  "guide": "SKILL.md",
+  "runtimes": {
+    "python": {
+      "dependencies": "host",
+      "host": "dsh",
+      "packages": {
+        "openpyxl": ">=3.1.5 <4",
+        "pypdf": ">=6.21.4 <8",
+        "python-pptx": ">=1.0.2 <2",
+        "Pillow": ">=12 <13"
+      }
+    }
+  },
+  "tools": [
+    {
+      "id": "document_convert",
+      "description": "Convert Word, spreadsheet or presentation files via DSH Office to a new output_path. PDF is output only. Supply sheet only for CSV.",
+      "runtime": "python",
+      "entry": "python/work/office_render.py",
+      "export": "document_convert",
+      "invocation": "implicit",
+      "inputSchema": "schemas/document-convert.input.schema.json"
+    },
+    {
+      "id": "document_inspect",
+      "description": "Get a compact inventory of DOCX blocks and comments, XLSX visibility, actual ranges and formula caches, PPTX hidden slides and notes, or PDF text layers and forms.",
+      "runtime": "python",
+      "entry": "python/work/inspect_documents.py",
+      "export": "document_inspect",
+      "invocation": "implicit",
+      "inputSchema": "schemas/document-inspect.input.schema.json"
+    },
+    {
+      "id": "document_recalculate",
+      "description": "Recalculate XLS, XLSX or ODS through DSH Office and save a fresh XLSX or ODS. Check important cached results afterwards.",
+      "runtime": "python",
+      "entry": "python/work/office_render.py",
+      "export": "document_recalculate",
+      "invocation": "implicit",
+      "inputSchema": "schemas/document-recalculate.input.schema.json"
+    },
+    {
+      "id": "document_render",
+      "description": "View DSH Office renderings of documents, PDFs and spreadsheets. Optionally save one PNG or an entire set. Use pages OR sheet and range.",
+      "runtime": "python",
+      "entry": "python/work/office_render.py",
+      "export": "document_render",
+      "invocation": "implicit",
+      "inputSchema": "schemas/document-render.input.schema.json"
+    },
+    {
+      "id": "docx_append_paragraphs",
+      "description": "Write paragraphs or headings to a new Word document or an appended copy.",
+      "runtime": "python",
+      "entry": "python/work/write_documents.py",
+      "export": "docx_append_paragraphs",
+      "invocation": "implicit",
+      "inputSchema": "schemas/docx-append-paragraphs.input.schema.json"
+    },
+    {
+      "id": "docx_edit",
+      "description": "Replace several paragraphs or table cells in order and optionally append paragraphs. Save one copy only if all match counts agree.",
+      "runtime": "python",
+      "entry": "python/work/write_documents.py",
+      "export": "docx_edit",
+      "invocation": "implicit",
+      "inputSchema": "schemas/docx-edit.input.schema.json"
+    },
+    {
+      "id": "docx_list_comments",
+      "description": "Read embedded Word comments with their IDs, authors, dates, and text.",
+      "runtime": "python",
+      "entry": "python/work/office_documents.py",
+      "export": "docx_list_comments",
+      "invocation": "implicit",
+      "inputSchema": "schemas/docx-list-comments.input.schema.json"
+    },
+    {
+      "id": "docx_read_blocks",
+      "description": "Read main-body Word paragraphs and tables in document order, with paragraph style IDs and comment references.",
+      "runtime": "python",
+      "entry": "python/work/office_documents.py",
+      "export": "docx_read_blocks",
+      "invocation": "implicit",
+      "inputSchema": "schemas/docx-read-blocks.input.schema.json"
+    },
+    {
+      "id": "docx_replace_text",
+      "description": "Replace exact text in a specified Word paragraph or table cell and write a copy.",
+      "runtime": "python",
+      "entry": "python/work/write_documents.py",
+      "export": "docx_replace_text",
+      "invocation": "implicit",
+      "inputSchema": "schemas/docx-replace-text.input.schema.json"
+    },
+    {
+      "id": "pdf_compose",
+      "description": "Write a new PDF by joining ordered files or selected page ranges.",
+      "runtime": "python",
+      "entry": "python/work/write_pdf_xlsx.py",
+      "export": "pdf_compose",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pdf-compose.input.schema.json"
+    },
+    {
+      "id": "pdf_extract_text",
+      "description": "Extract bounded text for a range of one to ten pages from a local, unencrypted PDF. Scans require OCR.",
+      "runtime": "python",
+      "entry": "python/work/office.py",
+      "export": "pdf_extract_text",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pdf-extract-text.input.schema.json"
+    },
+    {
+      "id": "pdf_fill_form",
+      "description": "Write values to declared AcroForm fields in a new PDF copy.",
+      "runtime": "python",
+      "entry": "python/work/pdf_forms.py",
+      "export": "pdf_fill_form",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pdf-fill-form.input.schema.json"
+    },
+    {
+      "id": "pdf_inspect",
+      "description": "Get page counts and AcroForm field metadata from a local, unencrypted PDF. Set include_values to read stored field values.",
+      "runtime": "python",
+      "entry": "python/work/office.py",
+      "export": "pdf_inspect",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pdf-inspect.input.schema.json"
+    },
+    {
+      "id": "pdf_ocr_pages",
+      "description": "Recognize rasterized PDF pages and return text with continuation offsets.",
+      "runtime": "python",
+      "entry": "python/work/office_render.py",
+      "export": "pdf_ocr_pages",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pdf-ocr-pages.input.schema.json"
+    },
+    {
+      "id": "pptx_append_slides",
+      "description": "Append editable slides to a copy of an existing PowerPoint presentation.",
+      "runtime": "python",
+      "entry": "python/work/pptx_structure.py",
+      "export": "pptx_append_slides",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pptx-append-slides.input.schema.json"
+    },
+    {
+      "id": "pptx_create",
+      "description": "Create a new PowerPoint presentation from editable slide titles and body paragraphs.",
+      "runtime": "python",
+      "entry": "python/work/pptx_structure.py",
+      "export": "pptx_create",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pptx-create.input.schema.json"
+    },
+    {
+      "id": "pptx_edit",
+      "description": "Use original slide positions. Replace exact text, remove slides and append new slides in one copy. Keep at least one original slide.",
+      "runtime": "python",
+      "entry": "python/work/pptx_structure.py",
+      "export": "pptx_edit",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pptx-edit.input.schema.json"
+    },
+    {
+      "id": "pptx_export_preview",
+      "description": "Render a PowerPoint presentation and write a PDF preview.",
+      "runtime": "python",
+      "entry": "python/work/office_render.py",
+      "export": "pptx_export_preview",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pptx-export-preview.input.schema.json"
+    },
+    {
+      "id": "pptx_extract_text",
+      "description": "Extract stored text from a range of PowerPoint slides in presentation order, including grouped shapes, tables, and optional speaker notes.",
+      "runtime": "python",
+      "entry": "python/work/office_documents.py",
+      "export": "pptx_extract_text",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pptx-extract-text.input.schema.json"
+    },
+    {
+      "id": "pptx_remove_slides",
+      "description": "Remove selected slides and write a new PowerPoint copy with at least one slide.",
+      "runtime": "python",
+      "entry": "python/work/pptx_structure.py",
+      "export": "pptx_remove_slides",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pptx-remove-slides.input.schema.json"
+    },
+    {
+      "id": "pptx_replace_text",
+      "description": "Replace an exact number of text matches on one slide and write a new PowerPoint copy.",
+      "runtime": "python",
+      "entry": "python/work/pptx_structure.py",
+      "export": "pptx_replace_text",
+      "invocation": "implicit",
+      "inputSchema": "schemas/pptx-replace-text.input.schema.json"
+    },
+    {
+      "id": "xlsx_edit",
+      "description": "Write several sheets into one workbook copy, or omit path to create a workbook. One batch per sheet. Recalculate separately to populate formula caches.",
+      "runtime": "python",
+      "entry": "python/work/write_pdf_xlsx.py",
+      "export": "xlsx_edit",
+      "invocation": "implicit",
+      "inputSchema": "schemas/xlsx-edit.input.schema.json"
+    },
+    {
+      "id": "xlsx_list_sheets",
+      "description": "List worksheets, including hidden worksheets, in a local XLSX workbook.",
+      "runtime": "python",
+      "entry": "python/work/office.py",
+      "export": "xlsx_list_sheets",
+      "invocation": "implicit",
+      "inputSchema": "schemas/xlsx-list-sheets.input.schema.json"
+    },
+    {
+      "id": "xlsx_read_range",
+      "description": "Read up to 100 cells in a local XLSX worksheet. Return formulas and saved results separately without recalculating.",
+      "runtime": "python",
+      "entry": "python/work/office.py",
+      "export": "xlsx_read_range",
+      "invocation": "implicit",
+      "inputSchema": "schemas/xlsx-read-range.input.schema.json"
+    },
+    {
+      "id": "xlsx_recalculate",
+      "description": "Recalculate a workbook using DSH Office and save a new XLSX copy. Read back the formulas and cached results to verify.",
+      "runtime": "python",
+      "entry": "python/work/office_render.py",
+      "export": "xlsx_recalculate",
+      "invocation": "implicit",
+      "inputSchema": "schemas/xlsx-recalculate.input.schema.json"
+    },
+    {
+      "id": "xlsx_write_cells",
+      "description": "Write literal values or explicit formulas to a new Excel workbook or workbook copy.",
+      "runtime": "python",
+      "entry": "python/work/write_pdf_xlsx.py",
+      "export": "xlsx_write_cells",
+      "invocation": "implicit",
+      "inputSchema": "schemas/xlsx-write-cells.input.schema.json"
+    }
+  ]
+}

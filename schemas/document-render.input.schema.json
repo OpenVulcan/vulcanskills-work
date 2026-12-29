@@ -1,0 +1,61 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Absolute path to the original file."
+    },
+    "output_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "One image only. Unused absolute PNG path."
+    },
+    "output_dir": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Existing absolute folder. Creates <source>-001.png etc. Omit both destinations for inline preview only."
+    },
+    "pages": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "sheet": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Exact worksheet name."
+    },
+    "range": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A1 range, requires sheet."
+    },
+    "dpi": {
+      "type": "integer",
+      "minimum": 24,
+      "maximum": 600
+    },
+    "renderer": {
+      "type": "string",
+      "enum": [
+        "libreoffice",
+        "poppler"
+      ]
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "additionalProperties": false,
+  "not": {
+    "required": [
+      "output_dir",
+      "output_path"
+    ]
+  }
+}

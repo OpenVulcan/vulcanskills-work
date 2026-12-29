@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Absolute path to the original file."
+    },
+    "start": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "One-based block, worksheet, slide or page. Continue at next_start."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,51 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Absolute source DOCX path. Omit to create a new document."
+    },
+    "output_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Absolute path for the new output file in an existing directory. The path must be unused."
+    },
+    "paragraphs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 10000
+          },
+          "heading_level": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "style": {
+      "type": "string",
+      "enum": [
+        "plain",
+        "report"
+      ],
+      "description": "New files only. Use report for styled headings or slides, or fitted columns and a banded table. Default plain."
+    }
+  },
+  "required": [
+    "paragraphs",
+    "output_path"
+  ],
+  "additionalProperties": false
+}

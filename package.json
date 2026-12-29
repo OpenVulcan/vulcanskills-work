@@ -1,0 +1,45 @@
+{
+  "name": "vulcanskills-work",
+  "version": "0.1.1",
+  "description": "Inspect, batch edit and verify Word, Excel, PowerPoint and PDF files in DSH. Save new copies, rendered pages and recalculated workbooks through native Office.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OpenVulcan/vulcanskills-work.git"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "vulcanskills",
+    "office",
+    "pdf",
+    "docx",
+    "xlsx",
+    "pptx"
+  ],
+  "files": [
+    "vulcan-skill.json",
+    "SKILL.md",
+    "schemas",
+    "python",
+    "licenses",
+    "docs/build.md",
+    "README.*.md",
+    "assets/vulcan-logo.png",
+    "!**/__pycache__/**",
+    "!**/*.pyc"
+  ],
+  "vulcanSkills": {
+    "id": "openvulcan.work",
+    "format": "openvulcan.script",
+    "protocol": ">=1.1.0 <2.0.0",
+    "host": "dsh"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build": "node scripts/pack.mjs"
+  },
+  "homepage": "https://github.com/OpenVulcan/vulcanskills-work#readme",
+  "bugs": {
+    "url": "https://github.com/OpenVulcan/vulcanskills-work/issues"
+  }
+}
