@@ -1,6 +1,6 @@
 {
   "name": "vulcanskills-work",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "description": "Start here for script-free PDF forms, Excel formulas and recalculation, Word tables, PowerPoint and PDF conversion. Structured reads work without images. Activates bundled office when available.",
   "license": "MIT",
   "repository": {
