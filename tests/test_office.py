@@ -728,6 +728,76 @@ class OfficeEntryTests(unittest.TestCase):
                 if not collision:
                     self.assertEqual(list(Path(tmp).iterdir()), [path])
 
+    def test_partial_batch_collision_rolls_back_only_unchanged_files(self):
+        from work.output_files import write_new_files
+        with TemporaryDirectory() as folder:
+            first, second = [Path(folder, n + ".png") for n in ("first", "second")]
+            def collide(stream):
+                second.write_bytes(b"concurrent")
+                stream.write(b"second")
+            with self.assertRaises(FileExistsError):
+                write_new_files([(str(first), lambda stream: stream.write(b"first")), (str(second), collide)], ".png")
+            self.assertFalse(first.exists())
+            self.assertEqual(second.read_bytes(), b"concurrent")
+            self.assertEqual(list(Path(folder).iterdir()), [second])
+
+    def test_preview_reopens_pdf_and_verifies_known_page_count(self):
+        from work.office_render import pptx_export_preview
+        from pypdf.errors import PdfReadError
+        with TemporaryDirectory() as folder:
+            source, target = Path(folder, "host.pdf"), Path(folder, "out.pdf")
+            args = dict(path="deck.pptx", output_path=str(target))
+            host = dict(format="pdf", file=str(source), missingFonts=[])
+            source.write_bytes(b"%PDF-1.7\n")
+            with self.assertRaises((ValueError, PdfReadError)):
+                pptx_export_preview(args, dict(host=host))
+            self.assertFalse(target.exists())
+            host["file"] = str(FIXTURES / "office.pdf")
+            host["pageCount"] = 1000
+            with self.assertRaises(ValueError):
+                pptx_export_preview(args, dict(host=host))
+            self.assertFalse(target.exists())
+            del host["pageCount"]
+            pptx_export_preview(args, dict(host=host))
+            self.assertEqual(target.read_bytes(), Path(host["file"]).read_bytes())
+
+    def test_recalculation_checks_sheets_cells_and_table_definitions_before_cleanup(self):
+        from openpyxl import Workbook, load_workbook
+        from openpyxl.worksheet.table import Table, TableColumn, TableFormula
+        from work.xlsx_recalculate import save_recalculated
+        with TemporaryDirectory() as folder:
+            source, converted = (Path(folder, part + ".xlsx") for part in ("source", "converted"))
+            book = Workbook()
+            sheet = book.active
+            sheet.append(["Input", "Total"])
+            sheet.append([10, "=A2+1"])
+            sheet.add_table(Table(displayName="Costs", ref="A1:B2", tableColumns=[
+                TableColumn(id=1, name="Input"),
+                TableColumn(id=2, name="Total", calculatedColumnFormula=TableFormula(attr_text="A2+1"))]))
+            book.create_sheet("Another")
+            book.save(source)
+            book.close()
+            for case in ("unchanged", "flattened", "rewritten", "sheet", "column"):
+                book = load_workbook(source)
+                if case == "flattened":
+                    book.active["B2"] = 11
+                if case == "rewritten":
+                    book.active["B2"] = "=A2+2"
+                if case == "sheet":
+                    del book["Another"]
+                if case == "column":
+                    book.active.tables["Costs"].tableColumns[1].calculatedColumnFormula = None
+                book.save(converted)
+                book.close()
+                data = converted.read_bytes()
+                if case == "unchanged":
+                    with ZipFile(converted) as src, ZipFile(Path(folder, "cached.xlsx"), "w") as dest:
+                        for item in src.namelist():
+                            dest.writestr(item, src.read(item).replace(b"</f><v></v>", b"</f><v>11</v>"))
+                    data = Path(folder, "cached.xlsx").read_bytes()
+                result = save_recalculated(str(source), str(Path(folder, case + ".xlsx")), data)
+                self.assertEqual(bool(result.get("formula_structure_changed")), case != "unchanged", case)
+
     def test_recalculation_preserves_edited_intermediate_when_array_is_flattened(self):
         from openpyxl import Workbook, load_workbook
         from openpyxl.worksheet.formula import ArrayFormula

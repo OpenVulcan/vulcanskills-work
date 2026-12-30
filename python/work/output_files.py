@@ -61,7 +61,14 @@ def finish_stage(args: dict, context: dict, *, preserve_formulas: bool = False) 
             return kept
         if preserve_formulas:
             return {"intermediate_removed": False, "recovery_path": str(path),
-                    "cleanup_warning": "Grouped formulas changed. Keep this edited workbook for recovery or retry."}
+                    "cleanup_warning": "Workbook formulas or sheets changed. Keep this edited workbook for recovery or retry."}
+    except (OSError, ValueError):
+        return kept
+    return remove_owned(path, identity, kept)
+
+
+def remove_owned(path, identity, kept):
+    try:
         # Windows must inherit DSH's workspace ACL for the restricted worker token.
         # Windows 需继承 DSH 工作区的访问控制，受限进程才能在目录内操作。
         folder = path.parent / f".vulcan-work-{uuid4().hex}"
@@ -147,14 +154,32 @@ def write_new_files(files: list[tuple[str, Callable[[BinaryIO], object]]], exten
         staged = [stack.enter_context(stage_file(destination, extension, generate))
                   for destination, (_, generate) in zip(destinations, files, strict=True)]
         results = []
+        # A late collision must not strand an incomplete batch. Capture identity
+        # before publication so a concurrent replacement can never become ours.
+        # 发布前记录本批文件身份，发生冲突时只撤回自己且未被修改的成品。
+        receipts = [file_identity(Path(src)) for src, _ in staged] if len(staged) > 1 else []
         for destination, (source, size) in zip(destinations, staged, strict=True):
             try:
                 if name == "nt":
                     rename(source, destination)
                 else:
                     link(source, destination)
-            except FileExistsError as error:
-                raise FileExistsError(f"Output file already exists: {destination}") from error
+            except OSError as error:
+                retained = []
+                for previous, identity in zip(destinations[:len(results)], receipts):
+                    try:
+                        if file_identity(previous).rsplit(":", 1)[0] != identity.rsplit(":", 1)[0]:
+                            retained.append(str(previous))
+                            continue
+                        status = remove_owned(previous, identity, {})
+                        if not status.get("intermediate_removed"):
+                            retained.append(status.get("recovery_path", str(previous)))
+                    except (OSError, ValueError):
+                        retained.append(str(previous))
+                message = f"Output file already exists: {destination}" if isinstance(error, FileExistsError) else str(error)
+                if retained:
+                    message += f". Not rolled back, check before retrying: {retained}"
+                raise type(error)(message) from error
             results.append({"output_path": str(destination), "size_bytes": size})
         return results
 

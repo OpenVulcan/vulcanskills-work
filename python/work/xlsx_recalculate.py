@@ -1,4 +1,4 @@
-"""Verify grouped Excel formulas before publishing a native Office result."""
+"""Verify Excel formulas before publishing a native Office result."""
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -7,6 +7,7 @@ from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 
 from work.local_files import read_office_zip
 from work.opc_dom import nodes
+from work.office_documents import relationship_target, relationships, xml_part
 from work.output_files import write_new_file
 from work.write_documents import checked_package, rewrite_package
 from work.xlsx_regions import regions, worksheet_parts
@@ -54,6 +55,18 @@ def restore_table(region, cells, uri):
     return True
 
 
+def table_formulas(package, part, ns):
+    for relation in relationships(package, part):
+        if not relation.get("Type", "").endswith("/table"):
+            continue
+        table = xml_part(package, relationship_target(part, relation))
+        for column in table.findall(f"{ns}tableColumns/{ns}tableColumn"):
+            for kind in ("calculatedColumnFormula", "totalsRowFormula"):
+                formula = column.find(ns + kind)
+                if formula is not None:
+                    yield (table.get("name"), column.get("name"), kind, formula.text)
+
+
 def save_recalculated(source_path, output_path, content):
     changes = []
     replacements = {}
@@ -63,16 +76,27 @@ def save_recalculated(source_path, output_path, content):
         _, target_ns, targets = worksheet_parts(result)
         uri = target_ns[1:-1]
         for name, part in sheets.items():
-            original = {r for r in regions(source, part, ns) if r.kind != "table_formula"}
-            if not original:
-                continue
             target = targets.get(name)
-            current = set(regions(result, target, target_ns)) if target else set()
+            if not target:
+                changes.append({"sheet": name, "ref": name, "kind": "worksheet", "status": "structure_changed"})
+                continue
+            before, after = {}, {}
+            original = set(regions(source, part, ns, formulas=before))
+            current = set(regions(result, target, target_ns, formulas=after))
+            missing = {region.anchor for region in original - current}
+            for address, value in before.items():
+                if after.get(address) != value and address not in missing:
+                    changes.append({"sheet": name, "ref": address, "kind": "formula", "status": "structure_changed"})
+            remaining = set(table_formulas(result, target, target_ns))
+            for table, column, kind, text in table_formulas(source, part, ns):
+                if (table, column, kind, text) not in remaining:
+                    changes.append({"sheet": name, "ref": f"{table}[{column}]", "kind": kind,
+                                    "status": "structure_changed"})
             document = None
             changed = False
             for region in sorted(original - current, key=lambda item: item.anchor):
                 restored = False
-                if target and region.kind == "dataTable":
+                if region.kind == "dataTable":
                     if document is None:
                         document = parseString(result.read(target), forbid_dtd=True)
                         cells = {cell.getAttribute("r"): cell for cell in document.getElementsByTagNameNS(uri, "c")}
@@ -91,5 +115,5 @@ def save_recalculated(source_path, output_path, content):
         saved.update(formula_changes=changes[:20], formula_change_count=len(changes))
         if any(change["status"] == "structure_changed" for change in changes):
             saved["formula_structure_changed"] = True
-            saved["warnings"] = ["Grouped formulas changed. Use the original workbook for further edits."]
+            saved["warnings"] = ["Workbook formulas or sheets changed. Use the original workbook for further edits."]
     return saved

@@ -52,7 +52,7 @@ def worksheet_parts(package):
     return source, ns, sheets
 
 
-def regions(package, part, ns, metadata=None):
+def regions(package, part, ns, metadata=None, *, formulas=None):
     # Scan physical cells only, including anchors outside the selected range.
     # 只扫描实际存储的单元格，查询框之外的锚点也有效。
     with package.open(part) as stream:
@@ -63,6 +63,12 @@ def regions(package, part, ns, metadata=None):
             elif node.tag == ns + "c":
                 address = node.get("r")
                 formula = node.find(ns + "f")
+                if formula is not None and formulas is not None and formula.get("t") != "dataTable":
+                    if not address or address in formulas:
+                        raise ValueError("Missing or duplicate formula cell address.")
+                    # Cached values may change during recalculation. Formula bodies must survive.
+                    # 重算可以更新缓存值，但必须保留公式本身。
+                    formulas[address] = (formula.get("t", "normal"), formula.text)
                 if formula is not None and address:
                     region = formula_region(address, formula.attrib, formula.text)
                     if region:

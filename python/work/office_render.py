@@ -16,7 +16,7 @@ from work.local_files import read_local_file, read_office_zip
 from work.output_files import finish_stage, write_new_file, write_new_files
 from work.text_pages import document_text, single_item_offset
 from work.xlsx_recalculate import save_recalculated
-from work.pdf_order import check_word_pdf
+from work.pdf_order import verify_pdf
 
 WINDOWS_LANGUAGES = {"eng": "en-US", "chi_sim": "zh-Hans-CN", "chi_tra": "zh-Hant-TW", "auto": ""}
 
@@ -31,8 +31,10 @@ def save_conversion(args: dict, context: dict) -> dict:
         data = read_local_file(host["file"], extension)
         if extension == ".pdf" and not data.startswith(b"%PDF-"):
             raise ValueError("DSH returned an invalid PDF.")
-        if extension == ".pdf" and Path(args["path"]).suffix.lower() in (".docx", ".doc"):
-            data, details = check_word_pdf(data)
+        word = Path(args["path"]).suffix.lower() in (".docx", ".doc")
+        if extension == ".pdf":
+            data, details = verify_pdf(data, host.get("pageCount"), word=word)
+        if extension == ".pdf" and word:
             details["verification_hint"] = (
                 "Check titles and reading order on the saved PDF in document_readback using start_page "
                 "and end_page. Only read the source if comparison is required."

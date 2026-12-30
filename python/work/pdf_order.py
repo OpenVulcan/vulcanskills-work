@@ -132,8 +132,18 @@ def pdf_page_text(page, number, notices):
     return page.extract_text()
 
 
-def check_word_pdf(data):
-    reader = PdfReader(BytesIO(data))
+def verify_pdf(data, expected=None, *, word=False):
+    reader = PdfReader(BytesIO(data), strict=True)
+    pages = list(reader.pages)
+    if not pages or (expected is not None and len(pages) != expected):
+        raise ValueError("Unexpected PDF page count.")
+    if not word:
+        return data, {}
+    return check_word_pdf(data, reader)
+
+
+def check_word_pdf(data, reader=None):
+    reader = reader or PdfReader(BytesIO(data))
     corrected, uncertain = [], []
     for number, page in enumerate(reader.pages, 1):
         fixed, skipped = fix_page_order(page)
